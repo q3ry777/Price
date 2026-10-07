@@ -1,0 +1,51 @@
+name: ocr-test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ocr:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Русский OCR
+        shell: pwsh
+        run: |
+          Get-WindowsCapability -Online | Where-Object Name -like 'Language.OCR*' | Format-Table Name, State
+          $c = Get-WindowsCapability -Online | Where-Object Name -like 'Language.OCR*ru-RU*'
+          if ($c -and $c.State -ne 'Installed') { Add-WindowsCapability -Online -Name $c.Name }
+          Get-WindowsCapability -Online | Where-Object Name -like 'Language.OCR*ru-RU*' | Format-Table Name, State
+
+      - name: Сборка
+        shell: pwsh
+        run: dotnet publish PriceTagOcr.csproj -c Release -r win-x64 --self-contained false -o app
+
+      - name: Распознавание тестовых фото
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath app\PriceTagOcr.exe -ArgumentList '--dump','testdata','dump.json' -Wait -PassThru
+          "exit: $($p.ExitCode)"
+          Get-Item dump.json | Format-List Length
+
+      - name: Результат в ветку ocr-results
+        shell: bash
+        run: |
+          git config user.name "ocr-test"
+          git config user.email "ocr-test@users.noreply.github.com"
+          mkdir -p /tmp/res && cp dump.json /tmp/res/
+          git fetch origin ocr-results || true
+          git switch --orphan ocr-results-tmp
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/res/dump.json .
+          git add dump.json
+          git commit -m "ocr dump ${GITHUB_SHA::7}"
+          git push -f origin HEAD:ocr-results

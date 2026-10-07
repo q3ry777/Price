@@ -4,8 +4,14 @@ using ClosedXML.Excel;
 static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        // Служебный режим для проверки распознавания: PriceTagOcr.exe --dump <папка с фото> <результат.json>
+        if (args.Length >= 3 && args[0] == "--dump")
+        {
+            Task.Run(() => Dump.RunAsync(args[1], args[2])).GetAwaiter().GetResult();
+            return;
+        }
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
     }
