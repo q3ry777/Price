@@ -75,7 +75,7 @@ sealed class ReviewForm : Form
         right.Controls.Add(lstProd, 0, 4);
         right.Controls.Add(actRow, 0, 5);
 
-        var split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = 470 };
+        var split = new SplitContainer { Dock = DockStyle.Fill };
         split.Panel1.Controls.Add(lst);
         split.Panel2.Controls.Add(right);
 
@@ -104,7 +104,12 @@ sealed class ReviewForm : Form
             if (e.KeyCode == Keys.Enter && !e.Shift) { Apply(); e.Handled = e.SuppressKeyPress = true; }
             else if (e.KeyCode == Keys.Delete && ActiveControl != tbSearch && ActiveControl != tbPrice) { Decide(""); e.Handled = true; }
         };
-        Shown += (_, _) => { if (items.Count > 0) lst.SelectedIndex = 0; };
+        Shown += (_, _) =>
+        {
+            // ширину разделителя можно задать только когда окно уже получило размер
+            try { split.SplitterDistance = Math.Min(470, Math.Max(200, split.Width / 2 - 100)); } catch { }
+            if (items.Count > 0) lst.SelectedIndex = 0;
+        };
         FormClosed += (_, _) => img?.Dispose();
     }
 
