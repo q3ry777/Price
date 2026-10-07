@@ -16,6 +16,26 @@ sealed record W(string Text, double Left, double Top, double Right, double Botto
 
 record TagRow(string Key, Row Row);
 
+// Модель распознавания, загружаемая в память: нативный Paddle падает на путях с кириллицей
+// (например ...\OneDrive\Документы\...), поэтому файлы читает .NET, а движку отдаются байты.
+sealed class MemoryRecModel : FileRecognizationModel
+{
+    readonly byte[] program, parameters;
+
+    public MemoryRecModel(string dir) : base(dir, "", ModelVersion.V5)
+    {
+        program = File.ReadAllBytes(Path.Combine(dir, "inference.json"));
+        parameters = File.ReadAllBytes(Path.Combine(dir, "inference.pdiparams"));
+    }
+
+    public override PaddleConfig CreateConfig()
+    {
+        var c = PaddleConfig.FromMemoryModel(program, parameters);
+        c.NewExecutorEnabled = true;
+        return c;
+    }
+}
+
 // Распознавание текста: PaddleOCR (PP-OCRv5, модель для русского языка), полностью офлайн.
 static class Ocr
 {
@@ -60,7 +80,7 @@ static class Ocr
     // Детектор текста — встроенный (PP-OCRv5), распознавание — русская модель; классификатор поворота не нужен.
     // Сначала ускоренный режим MKLDNN; если он падает на этом процессоре — обычный режим CPU.
     static readonly Lazy<FullOcrModel> Model = new(() =>
-        new FullOcrModel(LocalDetectionModel.ChineseV5, new FileRecognizationModel(RecModelDir(), "", ModelVersion.V5)));
+        new FullOcrModel(LocalDetectionModel.ChineseV5, new MemoryRecModel(RecModelDir())));
 
     static QueuedPaddleOcrAll Create(Action<PaddleConfig> device) =>
         new(() => new PaddleOcrAll(Model.Value, device)
