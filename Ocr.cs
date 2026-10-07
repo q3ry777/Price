@@ -58,17 +58,48 @@ static class Ocr
 
     // Движок тяжёлый: держим несколько экземпляров и раздаём им фото по очереди.
     // Детектор текста — встроенный (PP-OCRv5), распознавание — русская модель; классификатор поворота не нужен.
-    static readonly Lazy<QueuedPaddleOcrAll> Engine = new(() =>
-    {
-        var model = new FullOcrModel(LocalDetectionModel.ChineseV5,
-                                     new FileRecognizationModel(RecModelDir(), "", ModelVersion.V5));
-        return new QueuedPaddleOcrAll(() => new PaddleOcrAll(model, PaddleDevice.Mkldnn())
+    // Сначала ускоренный режим MKLDNN; если он падает на этом процессоре — обычный режим CPU.
+    static readonly Lazy<FullOcrModel> Model = new(() =>
+        new FullOcrModel(LocalDetectionModel.ChineseV5, new FileRecognizationModel(RecModelDir(), "", ModelVersion.V5)));
+
+    static QueuedPaddleOcrAll Create(Action<PaddleConfig> device) =>
+        new(() => new PaddleOcrAll(Model.Value, device)
         {
             AllowRotateDetection = true,
             Enable180Classification = false,
             Detector = { MaxSize = 1600 } // мелкий текст ценника на большом фото: не ужимать сильно
         }, consumerCount: Math.Clamp(Environment.ProcessorCount / 4, 1, 3));
-    });
+
+    static readonly object Gate = new();
+    static QueuedPaddleOcrAll? engine;
+    static bool fallback;
+
+    static QueuedPaddleOcrAll Engine
+    {
+        get
+        {
+            lock (Gate) return engine ??= Create(PaddleDevice.Mkldnn());
+        }
+    }
+
+    static async Task<PaddleOcrResult> RunOcr(Mat src)
+    {
+        var e = Engine;
+        try { return await e.Run(src); }
+        catch (Exception) when (!fallback)
+        {
+            lock (Gate)
+            {
+                if (!fallback)
+                {
+                    fallback = true;
+                    engine = Create(PaddleDevice.Blas());
+                    try { e.Dispose(); } catch { }
+                }
+            }
+            return await Engine.Run(src);
+        }
+    }
 
     // Строки PaddleOCR разбиваются на слова с примерными координатами (пропорционально числу символов),
     // чтобы разбор ценников работал с положением слов.
@@ -76,7 +107,7 @@ static class Ocr
     {
         using var src = Cv2.ImDecode(File.ReadAllBytes(path), ImreadModes.Color);
         if (src.Empty()) throw new Exception("Не удалось открыть изображение");
-        var res = await Engine.Value.Run(src);
+        var res = await RunOcr(src);
         var words = new List<W>();
         foreach (var r in res.Regions)
         {

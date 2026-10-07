@@ -234,6 +234,18 @@ class MainForm : Form
         return File.GetLastWriteTime(path);
     }
 
+    static readonly object LogGate = new();
+    static void LogError(string file, Exception ex)
+    {
+        try
+        {
+            string log = Path.Combine(Path.GetDirectoryName(SettingsPath)!, "error.log");
+            Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            lock (LogGate) File.AppendAllText(log, $"{DateTime.Now:s} {file}\n{ex}\n\n");
+        }
+        catch { }
+    }
+
     void ShowError(Exception ex)
     {
         string log = Path.Combine(Path.GetDirectoryName(SettingsPath)!, "error.log");
@@ -293,7 +305,9 @@ class MainForm : Form
                     try { results[i] = await Ocr.Recognize(f); }
                     catch (Exception ex)
                     {
-                        results[i] = new List<TagRow> { new("", new Row(Path.GetFileName(f), "ОШИБКА: " + ex.Message, null, "")) };
+                        var root = ex.GetBaseException();
+                        LogError(f, ex);
+                        results[i] = new List<TagRow> { new("", new Row(Path.GetFileName(f), $"ОШИБКА: {root.GetType().Name}: {root.Message}", null, "")) };
                     }
                     int n = Interlocked.Increment(ref done);
                     BeginInvoke(() => { pb.Value = n; lbl.Text = $"{n} / {jobs.list.Count}"; });
