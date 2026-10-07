@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ClosedXML.Excel;
 
 static class Program
@@ -17,7 +18,9 @@ static class Program
     }
 }
 
-record Row(string File, string Name, decimal? Price, string Code);
+// Рамка ценника на фото (в координатах изображения) — для повторного распознавания и окна проверки.
+record Bx(double L, double T, double R, double B);
+record Row(string File, string Name, decimal? Price, string Code, Bx? Box = null, string? FullPath = null, double AnchorH = 0);
 record Chain(string Name, int Col);
 record ChainRows(Chain Chain, List<Row> Rows);
 
@@ -37,6 +40,7 @@ class MainForm : Form
     readonly DateTimePicker dtp = new() { Format = DateTimePickerFormat.Short, Width = 110 };
     readonly CheckBox chkAutoUpd = new() { Text = "Проверять обновления при запуске", AutoSize = true, Checked = true };
     readonly CheckBox chkAutostart = new() { Text = "Запускать вместе с Windows", AutoSize = true };
+    readonly CheckBox chkReview = new() { Text = "Проверять сомнительные перед сохранением", AutoSize = true, Checked = true };
     readonly TextBox tbToken = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true,
         PlaceholderText = "Токен GitHub (нужен, только если репозиторий приватный)" };
     readonly Button btnUpd = new() { Text = "Обновления", Dock = DockStyle.Fill };
@@ -47,7 +51,7 @@ class MainForm : Form
     public MainForm()
     {
         Text = $"Ценники → Excel  v{Updater.Current.ToString(3)}";
-        Size = new Size(740, 380);
+        Size = new Size(860, 380);
         StartPosition = FormStartPosition.CenterScreen;
 
         var dateRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
@@ -62,7 +66,7 @@ class MainForm : Form
         t.Controls.Add(tbOut, 0, 2); t.Controls.Add(btnOut, 1, 2);
         t.Controls.Add(dateRow, 0, 3); t.SetColumnSpan(dateRow, 2);
         var optRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        optRow.Controls.Add(chkAutoUpd); optRow.Controls.Add(chkAutostart);
+        optRow.Controls.Add(chkReview); optRow.Controls.Add(chkAutoUpd); optRow.Controls.Add(chkAutostart);
         t.Controls.Add(optRow, 0, 4); t.SetColumnSpan(optRow, 2);
         t.Controls.Add(tbToken, 0, 5); t.Controls.Add(btnUpd, 1, 5);
         t.Controls.Add(btnStart, 0, 6); t.SetColumnSpan(btnStart, 2);
@@ -169,6 +173,7 @@ class MainForm : Form
         tbIn.Text = saved.GetValueOrDefault("in", "");
         tbOut.Text = saved.GetValueOrDefault("out", "");
         chkAutoUpd.Checked = saved.GetValueOrDefault("autoUpdate", "1") == "1";
+        chkReview.Checked = saved.GetValueOrDefault("review", "1") == "1";
         tbToken.Text = saved.GetValueOrDefault("token", "");
         chkDate.Checked = saved.GetValueOrDefault("useDate", "") == "1";
         dtp.Value = DateTime.TryParseExact(saved.GetValueOrDefault("date", ""), "yyyy-MM-dd",
@@ -182,6 +187,7 @@ class MainForm : Form
         saved["in"] = tbIn.Text.Trim();
         saved["out"] = tbOut.Text.Trim();
         saved["autoUpdate"] = chkAutoUpd.Checked ? "1" : "0";
+        saved["review"] = chkReview.Checked ? "1" : "0";
         saved["token"] = tbToken.Text.Trim();
         saved["useDate"] = chkDate.Checked ? "1" : "0";
         saved["date"] = dtp.Value.ToString("yyyy-MM-dd");
@@ -213,9 +219,40 @@ class MainForm : Form
         for (int c = 3; c <= lastCol; c++)
         {
             var name = ws2.Cell(1, c).GetString().Trim();
-            if (name.Length > 0) res.Add(new Chain(name, c));
+            if (name.Length > 0 && !IsCodeHeader(name)) res.Add(new Chain(name, c));
         }
         return res;
+    }
+
+    static bool IsCodeHeader(string h)
+    {
+        var l = h.ToLowerInvariant();
+        return l.Contains("штрих") || l.Contains("ean") || l.Contains("артикул") || Regex.IsMatch(l, @"(^|\s)код");
+    }
+
+    // Список товаров Лист2 и (если есть колонка «Код»/«Штрихкод»/«EAN») индекс код -> строка.
+    static (List<(int Row, string Name)> List, Dictionary<string, int>? Codes) ReadList(XLWorkbook wb)
+    {
+        var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
+                  ?? throw new Exception("В файле нет листа «Лист2».");
+        int last = ws2.LastRowUsed()?.RowNumber() ?? 1;
+        var list = new List<(int Row, string Name)>();
+        for (int r = 2; r <= last; r++)
+        {
+            var n = ws2.Cell(r, 1).GetString();
+            if (!string.IsNullOrWhiteSpace(n)) list.Add((r, n));
+        }
+        int lastCol = ws2.Row(1).LastCellUsed()?.Address.ColumnNumber ?? 1;
+        Dictionary<string, int>? codes = null;
+        for (int c = 2; c <= lastCol; c++)
+        {
+            if (!IsCodeHeader(ws2.Cell(1, c).GetString())) continue;
+            codes ??= new Dictionary<string, int>();
+            foreach (var (row, _) in list)
+                foreach (var code in Regex.Split(ws2.Cell(row, c).GetString(), @"[^\d]+").Where(x => x.Length >= 4))
+                    codes.TryAdd(code, row);
+        }
+        return (list, codes);
     }
 
     // ---------- дата фото ----------
@@ -315,21 +352,47 @@ class MainForm : Form
 
             var all = results.SelectMany(r => r).ToList();
             string summary = "";
-            await Task.Run(() =>
+            lbl.Text = "Сопоставление с Лист2…";
+            XLWorkbook? wb = null;
+            try
             {
-                using var wb = OpenShared(tpl);
-                var chains = ReadChains(wb);
-                bool Belongs(TagRow t, Chain c) => t.Key.Length > 0 && c.Name.Contains(t.Key, StringComparison.OrdinalIgnoreCase);
-                var perChain = chains
-                    .Select(c => new ChainRows(c, all.Where(t => Belongs(t, c)).Select(t => t.Row).ToList()))
-                    .Where(cr => cr.Rows.Count > 0).ToList();
-                var unknown = all.Where(t => !chains.Any(c => Belongs(t, c))).Select(t => t.Row).ToList();
-                if (unknown.Count > 0) perChain.Add(new ChainRows(new Chain("Сеть не определена", 0), unknown));
+                List<ChainRows> perChain = null!;
+                List<(int Row, string Name)> list = null!;
+                List<Item> items = null!;
+                await Task.Run(() =>
+                {
+                    wb = OpenShared(tpl);
+                    var chains = ReadChains(wb);
+                    bool Belongs(TagRow t, Chain c) => t.Key.Length > 0 && c.Name.Contains(t.Key, StringComparison.OrdinalIgnoreCase);
+                    perChain = chains
+                        .Select(c => new ChainRows(c, all.Where(t => Belongs(t, c)).Select(t => t.Row).ToList()))
+                        .Where(cr => cr.Rows.Count > 0).ToList();
+                    var unknown = all.Where(t => !chains.Any(c => Belongs(t, c))).Select(t => t.Row).ToList();
+                    if (unknown.Count > 0) perChain.Add(new ChainRows(new Chain("Сеть не определена", 0), unknown));
+                    var (l, codes) = ReadList(wb);
+                    list = l;
+                    items = MatchAll(perChain, list, codes);
+                });
 
-                WriteRaw(wb, perChain);
-                summary = FillTemplate(wb, perChain);
-                wb.SaveAs(tbOut.Text.Trim());
-            });
+                var toReview = items.Where(NeedsReview).ToList();
+                if (chkReview.Checked && toReview.Count > 0)
+                {
+                    lbl.Text = $"Проверка: {toReview.Count} ценников";
+                    using var f = new ReviewForm(toReview, list.Select(x => x.Name).ToList());
+                    if (f.ShowDialog(this) != DialogResult.OK) { lbl.Text = "Сохранение отменено"; return; }
+                }
+                ApplyDecisions(items, list);
+                Dict.Save();
+
+                lbl.Text = "Сохранение…";
+                await Task.Run(() =>
+                {
+                    WriteRaw(wb!, perChain);
+                    summary = WriteResults(wb!, items);
+                    wb!.SaveAs(tbOut.Text.Trim());
+                });
+            }
+            finally { wb?.Dispose(); }
             lbl.Text = $"Готово: фото {jobs.list.Count}, пропущено старых: {jobs.skipped}. {summary}";
         }
         catch (Exception ex) { ShowError(ex); }
@@ -374,75 +437,98 @@ class MainForm : Form
         SetWidths(ws, 18, 60, 10, 16, 22);
     }
 
-    static string FillTemplate(XLWorkbook wb, List<ChainRows> perChain)
+    static List<Item> MatchAll(List<ChainRows> perChain, List<(int Row, string Name)> list, Dictionary<string, int>? codes)
     {
-        var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
-                  ?? throw new Exception("В файле нет листа «Лист2».");
-        int last = ws2.LastRowUsed()?.RowNumber() ?? 1;
-        var list = new List<(int Row, string Name)>();
-        for (int r = 2; r <= last; r++)
-        {
-            var n = ws2.Cell(r, 1).GetString();
-            if (!string.IsNullOrWhiteSpace(n)) list.Add((r, n));
-        }
-
-        var wm = wb.AddWorksheet(Unique(wb, "Сопоставление"));
-        Header(wm, "Сеть", "Файл", "Ценник", "Товар в Лист2", "Цена", "Совпадение, %", "Статус");
-        var wn = wb.AddWorksheet(Unique(wb, "Не найдено"));
-        Header(wn, "Сеть", "Файл", "Ценник", "Цена", "Причина");
-        int rm = 2, rn = 2, ok = 0, chk = 0, nf = 0;
-
+        var items = new List<Item>();
         foreach (var cr in perChain)
         {
             if (cr.Chain.Col == 0)
             {
                 foreach (var x in cr.Rows)
-                {
-                    nf++;
-                    wn.Cell(rn, 1).Value = cr.Chain.Name;
-                    wn.Cell(rn, 2).Value = x.File;
-                    wn.Cell(rn, 3).Value = x.Name;
-                    if (x.Price is decimal pp) wn.Cell(rn, 4).Value = (double)pp;
-                    wn.Cell(rn, 5).Value = "не удалось определить сеть или нет её столбца в Лист2";
-                    rn++;
-                }
+                    items.Add(new Item { Chain = cr.Chain, Tag = x,
+                        M = new MatchResult(x, 0, "", 0, "Не найдено", "не удалось определить сеть или нет её столбца в Лист2") });
                 continue;
             }
+            foreach (var m in Matcher.Run(cr.Rows, list, cr.Chain.Name, codes))
+                items.Add(new Item { Chain = cr.Chain, Tag = m.Tag, M = m });
+        }
+        return items;
+    }
 
-            var res = Matcher.Run(cr.Rows, list);
-            foreach (var m in res)
+    // В окно проверки: всё, что не найдено уверенно, если есть цена и известна сеть (кроме «не записывать» из справочника).
+    static bool NeedsReview(Item it) =>
+        it.Chain.Col > 0 && it.Tag.Price != null && it.M.Status != "OK" && it.M.Source != "справочник";
+
+    static void ApplyDecisions(List<Item> items, List<(int Row, string Name)> list)
+    {
+        foreach (var it in items.Where(i => i.UserChoice != null))
+        {
+            if (it.UserChoice!.Length == 0)
             {
-                if (m.Status != "Не найдено")
-                {
-                    var cell = ws2.Cell(m.ListRow, cr.Chain.Col);
-                    cell.Value = (double)m.Tag.Price!.Value;
-                    bool review = m.Status == "Проверить";
-                    if (review) { cell.Style.Fill.BackgroundColor = XLColor.Yellow; chk++; } else ok++;
+                it.M = it.M with { Status = "Не найдено", Reason = "вы отметили «не записывать»", Source = "вы", ListRow = 0, ListName = "" };
+                if (it.Remember) Dict.Set(it.Chain.Name, it.Tag, Dict.Skip);
+                continue;
+            }
+            var hit = list.FirstOrDefault(x => Matcher.Clean(x.Name) == it.UserChoice);
+            if (hit.Row == 0) continue;
+            it.M = it.M with { Status = "OK", Reason = "", Source = "вы", ListRow = hit.Row, ListName = hit.Name, Score = 1 };
+            if (it.Remember) Dict.Set(it.Chain.Name, it.Tag, it.UserChoice);
+        }
 
-                    wm.Cell(rm, 1).Value = cr.Chain.Name;
-                    wm.Cell(rm, 2).Value = m.Tag.File;
-                    wm.Cell(rm, 3).Value = m.Tag.Name;
-                    wm.Cell(rm, 4).Value = m.ListName;
-                    wm.Cell(rm, 5).Value = (double)m.Tag.Price!.Value;
-                    wm.Cell(rm, 6).Value = Math.Round(m.Score * 100);
-                    wm.Cell(rm, 7).Value = m.Status;
-                    if (review) wm.Row(rm).Style.Fill.BackgroundColor = XLColor.Yellow;
-                    rm++;
-                }
-                else
-                {
-                    nf++;
-                    wn.Cell(rn, 1).Value = cr.Chain.Name;
-                    wn.Cell(rn, 2).Value = m.Tag.File;
-                    wn.Cell(rn, 3).Value = m.Tag.Name;
-                    if (m.Tag.Price is decimal p) wn.Cell(rn, 4).Value = (double)p;
-                    wn.Cell(rn, 5).Value = m.Reason;
-                    rn++;
-                }
+        // Один товар на нескольких фото: одинаковая цена — пишем один раз; разные цены — в «Не найдено».
+        foreach (var g in items.Where(i => i.M.Status != "Не найдено").GroupBy(i => (i.Chain.Col, i.M.ListRow)).Where(g => g.Count() > 1).ToList())
+        {
+            var arr = g.ToList();
+            if (arr.Select(i => i.Price).Distinct().Count() == 1)
+                foreach (var i in arr.Skip(1))
+                    i.M = i.M with { Status = "Не найдено", Reason = $"повтор: {Matcher.Clean(i.M.ListName)} уже записан с той же ценой" };
+            else
+                foreach (var i in arr)
+                    i.M = i.M with { Status = "Не найдено", Reason = $"товар попался на нескольких фото с разной ценой ({arr.Count}): {Matcher.Clean(i.M.ListName)}" };
+        }
+    }
+
+    static string WriteResults(XLWorkbook wb, List<Item> items)
+    {
+        var ws2 = wb.Worksheets.First(w => w.Name == "Лист2");
+        var wm = wb.AddWorksheet(Unique(wb, "Сопоставление"));
+        Header(wm, "Сеть", "Файл", "Ценник", "Товар в Лист2", "Цена", "Совпадение, %", "Статус", "Источник");
+        var wn = wb.AddWorksheet(Unique(wb, "Не найдено"));
+        Header(wn, "Сеть", "Файл", "Ценник", "Цена", "Причина");
+        int rm = 2, rn = 2, ok = 0, chk = 0, nf = 0;
+        foreach (var it in items)
+        {
+            var m = it.M;
+            if (m.Status != "Не найдено" && it.Price != null && m.ListRow > 0)
+            {
+                var cell = ws2.Cell(m.ListRow, it.Chain.Col);
+                cell.Value = (double)it.Price.Value;
+                bool review = m.Status == "Проверить";
+                if (review) { cell.Style.Fill.BackgroundColor = XLColor.Yellow; chk++; } else ok++;
+                wm.Cell(rm, 1).Value = it.Chain.Name;
+                wm.Cell(rm, 2).Value = it.Tag.File;
+                wm.Cell(rm, 3).Value = it.Tag.Name;
+                wm.Cell(rm, 4).Value = Matcher.Clean(m.ListName);
+                wm.Cell(rm, 5).Value = (double)it.Price.Value;
+                wm.Cell(rm, 6).Value = Math.Round(m.Score * 100);
+                wm.Cell(rm, 7).Value = m.Status;
+                wm.Cell(rm, 8).Value = m.Source;
+                if (review) wm.Row(rm).Style.Fill.BackgroundColor = XLColor.Yellow;
+                rm++;
+            }
+            else
+            {
+                nf++;
+                wn.Cell(rn, 1).Value = it.Chain.Name;
+                wn.Cell(rn, 2).Value = it.Tag.File;
+                wn.Cell(rn, 3).Value = it.Tag.Name;
+                if (it.Price is decimal p) wn.Cell(rn, 4).Value = (double)p;
+                wn.Cell(rn, 5).Value = m.Reason;
+                rn++;
             }
         }
-        SetWidths(wm, 18, 22, 50, 50, 10, 14, 12);
+        SetWidths(wm, 18, 22, 50, 50, 10, 14, 12, 12);
         SetWidths(wn, 18, 22, 50, 10, 60);
-        return $"Лист2: записано {ok + chk} (проверить: {chk}), не найдено: {nf}.";
+        return $"Лист2: записано {ok + chk} (проверить: {chk}), не найдено: {nf}. В справочнике: {Dict.Count}.";
     }
 }

@@ -1,6 +1,9 @@
 using System.Text.RegularExpressions;
 
-record MatchResult(Row Tag, int ListRow, string ListName, double Score, string Status, string Reason);
+// Source: «код» (колонка кода в Лист2), «справочник», «поиск» (нечёткое сопоставление), «вы» (окно проверки).
+// Cands — лучшие варианты из Лист2 для окна проверки.
+record MatchResult(Row Tag, int ListRow, string ListName, double Score, string Status, string Reason,
+                   string Source = "поиск", List<string>? Cands = null);
 
 static class Matcher
 {
@@ -119,8 +122,16 @@ static class Matcher
         return (s, close);
     }
 
-    public static List<MatchResult> Run(List<Row> tags, List<(int Row, string Name)> list)
+    public static string Clean(string s) => Regex.Replace(s ?? "", @"\s+", " ").Trim();
+
+    // Ключ названия для справочника: нормализованные основы слов.
+    public static string Key(string name) => string.Join(" ", Toks(Norm(name ?? "")));
+
+    public static List<MatchResult> Run(List<Row> tags, List<(int Row, string Name)> list, string chain,
+                                        Dictionary<string, int>? codeIndex)
     {
+        var byName = new Dictionary<string, (int Row, string Name)>();
+        foreach (var x in list) byName.TryAdd(Clean(x.Name).ToUpperInvariant(), x);
         var items = list.Select(x =>
         {
             var n = Norm(x.Name);
@@ -135,6 +146,20 @@ static class Matcher
         var res = new List<MatchResult>();
         foreach (var t in tags)
         {
+            // 1) точное совпадение по коду из колонки кода/штрихкода в Лист2
+            var code = Regex.Replace(t.Code ?? "", @"\D", "");
+            if (t.Price != null && codeIndex != null && code.Length >= 4 && codeIndex.TryGetValue(code, out var cRow))
+            {
+                var hit = list.First(x => x.Row == cRow);
+                res.Add(new(t, hit.Row, hit.Name, 1, "OK", "", "код")); continue;
+            }
+            // 2) справочник (подтверждённые вами ранее соответствия)
+            var known = Dict.Find(chain, t);
+            if (known == Dict.Skip)
+            { res.Add(new(t, 0, "", 0, "Не найдено", "в справочнике отмечено «не записывать»", "справочник")); continue; }
+            if (known != null && t.Price != null && byName.TryGetValue(Clean(known).ToUpperInvariant(), out var kn))
+            { res.Add(new(t, kn.Row, kn.Name, 1, "OK", "", "справочник")); continue; }
+
             if (t.Name == "НЕ НАЙДЕНО" || t.Name.StartsWith("ОШИБКА"))
             { res.Add(new(t, 0, "", 0, "Не найдено", "ценник на фото не распознан")); continue; }
             if (string.IsNullOrWhiteSpace(t.Name))
@@ -146,31 +171,23 @@ static class Matcher
             var ta = Toks(n); var qa = Qty(n);
             var sc = items.Select(it => (it, r: Score(ta, it.Tok, qa, it.Q)))
                           .Select(x => (x.it, r: (Score: Math.Min(1.0, (x.r.Score + PctBonus(n, x.it.N)) * Extra(n, x.it.N)), x.r.Close)))
-                          .OrderByDescending(x => x.r.Score).Take(2).ToList();
+                          .OrderByDescending(x => x.r.Score).Take(8).ToList();
+            var cands = sc.Where(x => x.r.Score > 0.2).Select(x => Clean(x.it.Name)).ToList();
             if (sc.Count == 0) { res.Add(new(t, 0, "", 0, "Не найдено", "Лист2 пуст")); continue; }
             var best = sc[0]; double second = sc.Count > 1 ? sc[1].r.Score : 0;
 
             if (best.r.Score < 0.6)
                 res.Add(new(t, 0, "", best.r.Score, "Не найдено",
-                    $"нет похожего товара в Лист2 (лучшее совпадение {Math.Round(best.r.Score * 100)}%)"));
+                    $"нет похожего товара в Лист2 (лучшее совпадение {Math.Round(best.r.Score * 100)}%)", "поиск", cands));
             else if (best.r.Score - second <= 0.05)
                 res.Add(new(t, 0, "", best.r.Score, "Не найдено",
-                    $"неоднозначно: {Regex.Replace(best.it.Name, @"\s+", " ")} / {Regex.Replace(sc[1].it.Name, @"\s+", " ")}"));
+                    $"неоднозначно: {Clean(best.it.Name)} / {Clean(sc[1].it.Name)}", "поиск", cands));
             else
             {
                 bool ok = best.r.Score >= 0.78 && !best.r.Close;
-                res.Add(new(t, best.it.Row, best.it.Name, best.r.Score, ok ? "OK" : "Проверить", ""));
+                res.Add(new(t, best.it.Row, best.it.Name, best.r.Score, ok ? "OK" : "Проверить", "", "поиск", cands));
             }
         }
-
-        // Один товар на нескольких фото -> не переносим, отправляем в «Не найдено».
-        var dups = res.Where(r => r.Status != "Не найдено").GroupBy(r => r.ListRow).Where(g => g.Count() > 1).ToList();
-        foreach (var g in dups)
-            foreach (var r in g.ToList())
-            {
-                int i = res.IndexOf(r);
-                res[i] = r with { Status = "Не найдено", Reason = $"товар попался на нескольких фото ({g.Count()}): {r.ListName}" };
-            }
         return res;
     }
 }

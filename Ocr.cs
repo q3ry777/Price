@@ -131,6 +131,11 @@ static class Ocr
     {
         using var src = Cv2.ImDecode(File.ReadAllBytes(path), ImreadModes.Color);
         if (src.Empty()) throw new Exception("Не удалось открыть изображение");
+        return await ReadWords(src);
+    }
+
+    public static async Task<List<W>> ReadWords(Mat src)
+    {
         var res = await RunOcr(src);
         var words = new List<W>();
         foreach (var r in res.Regions)
@@ -155,10 +160,44 @@ static class Ocr
 
     public static async Task<List<TagRow>> Recognize(string path)
     {
-        var words = await ReadWords(path);
+        using var src = Cv2.ImDecode(File.ReadAllBytes(path), ImreadModes.Color);
+        if (src.Empty()) throw new Exception("Не удалось открыть изображение");
+        var words = await ReadWords(src);
         var qrs = await Task.Run(() => Qr.Find(path));
-        var (key, rows) = Parsers.Auto(words, qrs, Path.GetFileName(path));
-        return rows.Select(r => new TagRow(key, r)).ToList();
+        var file = Path.GetFileName(path);
+        var (key, rows) = Parsers.Auto(words, qrs, file);
+        if (key == "agrotek") rows = await RefineSmallTags(src, rows, file);
+        return rows.Select(r => new TagRow(key, r with { FullPath = path })).ToList();
+    }
+
+    // Мелкий ценник (высота «Цена» меньше 40 px): вырезаем его, увеличиваем и распознаём заново.
+    static async Task<List<Row>> RefineSmallTags(Mat src, List<Row> rows, string file)
+    {
+        var res = new List<Row>();
+        foreach (var r in rows)
+        {
+            if (r.Box == null || r.AnchorH <= 0 || r.AnchorH >= 40) { res.Add(r); continue; }
+            double H = r.AnchorH, k = Math.Min(3.0, 56.0 / H);
+            int x0 = (int)Math.Max(0, r.Box.L - H * 0.6), y0 = (int)Math.Max(0, r.Box.T - H * 1.2);
+            int x1 = (int)Math.Min(src.Width, r.Box.R + H * 0.6), y1 = (int)Math.Min(src.Height, r.Box.B + H * 0.6);
+            if (x1 - x0 < 20 || y1 - y0 < 20) { res.Add(r); continue; }
+            try
+            {
+                using var roi = new Mat(src, new Rect(x0, y0, x1 - x0, y1 - y0));
+                using var big = roi.Resize(new OpenCvSharp.Size(0, 0), k, k, InterpolationFlags.Cubic);
+                var cw = await ReadWords(big);
+                var cr = Parsers.Agrotek(cw, file);
+                // из вырезки берём ценник, чья «Цена» там же, где у исходного
+                double ex = (r.Box.L - x0) * k, ey = (r.Box.B - y0) * k;
+                var best = cr.Where(c => c.Box != null)
+                             .OrderBy(c => Math.Pow(c.Box!.L - ex, 2) + Math.Pow(c.Box.B - ey, 2)).FirstOrDefault();
+                if (best != null && best.Name.Length >= r.Name.Length * 0.7)
+                    res.Add(r with { Name = best.Name, Price = r.Price ?? best.Price, Code = best.Code.Length > 0 ? best.Code : r.Code });
+                else res.Add(r);
+            }
+            catch { res.Add(r); }
+        }
+        return res;
     }
 }
 
@@ -323,7 +362,7 @@ static class Parsers
             double top = head != null ? head.Bottom : bottom - n.H * 8;
             var name = JoinLines(words.Where(x => x.Cy > top && x.Cy < bottom && x.Cx >= n.Left - n.H * 2
                                                   && x.Cx <= xr + n.H && LettersRx.IsMatch(x.Text)));
-            rows.Add(new Row(file, name, price, ""));
+            rows.Add(new Row(file, name, price, "", new Bx(n.Left - n.H * 2, top - n.H, xr + n.H * 2, c.Bottom + n.H)));
         }
         return rows;
     }
@@ -436,7 +475,8 @@ static class Parsers
                 area = area.Where(x => !(x.H < nameH * 0.75 && x.Cy < nameTop - x.H * 0.4) && !EdRx.IsMatch(x.Text)).ToList();
             }
             var name = Name(area);
-            rows.Add(new Row(file, name, LinePrice(p, words), code?.Text ?? ""));
+            rows.Add(new Row(file, name, LinePrice(p, words), code?.Text ?? "",
+                             new Bx(xl, top - H * 0.3, xr, p.Bottom + H * 0.4), null, H));
         }
         return rows;
     }
@@ -477,7 +517,8 @@ static class Parsers
             var name = Name(nameWords);
             name = Regex.Replace(name, @"\bв\s+а[сc]+\s*-?\s*т[еe]\b|\bа[сc]+-?т[еe]\b", "", RegexOptions.IgnoreCase);
             name = Regex.Replace(name, @"\s+", " ").Trim();
-            rows.Add(new Row(file, name, price, code?.Text ?? ""));
+            rows.Add(new Row(file, name, price, code?.Text ?? "",
+                             new Bx(xl, nameTop - a.H, xr, a.Bottom + a.H * 6)));
         }
         return rows;
     }
@@ -506,7 +547,7 @@ static class Parsers
             var name = Name(body.Where(x => x.Cy < limit && !NoiseRx.IsMatch(x.Text) && !Skip.Contains(x.Text)
                                             && !Lc(x, "акеров", "керов")));
             var code = body.FirstOrDefault(x => Ean13.IsMatch(x.Text))?.Text ?? "";
-            rows.Add(new Row(file, name, price, code));
+            rows.Add(new Row(file, name, price, code, new Bx(xl, m.Top - H, xr, m.Cy + H * 13)));
         }
         return rows;
     }
@@ -539,7 +580,8 @@ static class Parsers
                                                    && !Skip.Contains(x.Text)));
             var price = MakePrice(p, words, p.Right + 2.0 * p.H, true);
             var code = region.FirstOrDefault(x => Ean13.IsMatch(x.Text))?.Text ?? "";
-            rows.Add(new Row(file, name, price, code));
+            rows.Add(new Row(file, name, price, code,
+                             new Bx(p.Left - 2.6 * p.H, p.Top - 3.2 * p.H, p.Right + 2.0 * p.H, p.Bottom + 2.6 * p.H)));
         }
         return rows;
     }
@@ -556,7 +598,8 @@ static class Parsers
                                                    && !Skip.Contains(x.Text) && x.Right - x.Left >= x.H * 0.7));
             var price = MakePrice(p, words, p.Right + 2.2 * p.H, true);
             var code = region.FirstOrDefault(x => Ean13.IsMatch(x.Text))?.Text ?? "";
-            rows.Add(new Row(file, name, price, code));
+            rows.Add(new Row(file, name, price, code,
+                             new Bx(p.Left - 3.4 * p.H, p.Top - 1.6 * p.H, p.Right + 2.4 * p.H, p.Bottom + 3.0 * p.H)));
         }
         return rows;
     }

@@ -67,7 +67,7 @@ static class Qr
         return res;
     }
 
-    static void ApplyExifOrientation(Image img)
+    public static void ApplyExifOrientation(Image img)
     {
         const int Tag = 0x0112;
         if (!img.PropertyIdList.Contains(Tag)) return;
