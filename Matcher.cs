@@ -7,7 +7,7 @@ static class Matcher
     static readonly HashSet<string> Gen = new()
     {
         "жб","стб","плб","тп","му","муп","дп","пэт","пач","пак","тм","ооо",
-        "для","при","под","без","шт","кг","мл","гр","руб","сл"
+        "для","при","под","без","шт","кг","мл","гр","руб","сл","бзмж"
     };
 
     static readonly Regex QtyRx = new(@"(\d+(?:[.,]\d+)?)\s*(кг|гр|г|мл|л)\b", RegexOptions.Compiled);
@@ -77,6 +77,12 @@ static class Matcher
     static List<string> Nos(string s) => NoRx.Matches(s).Select(x => x.Groups[1].Value).ToList();
 
     // Жирность/крепость (2,5% / 1,5%) и номер (№1 / №2) различают похожие товары.
+    static double PctBonus(string a, string b)
+    {
+        var pa = Pct(a); var pb = Pct(b);
+        return pa.Count > 0 && pb.Count > 0 && pa.Any(x => pb.Any(y => Math.Abs(x - y) < 0.01)) ? 0.05 : 0;
+    }
+
     static double Extra(string a, string b)
     {
         double k = 1;
@@ -87,20 +93,26 @@ static class Matcher
         return k;
     }
 
+    // Вес слова по редкости в Лист2: «банановый» важнее, чем «добрый» или «печенье».
+    static Dictionary<string, int> df = new();
+    static int docs = 1;
+    static double Idf(string t) => Math.Log((docs + 1.0) / ((df.TryGetValue(t, out var c) ? c : 0) + 1.0)) + 1.0;
+
     static (double Score, bool Close) Score(string[] ta, string[] tb, List<double> qa, List<double> qb)
     {
         if (ta.Length == 0 || tb.Length == 0) return (0, false);
         var used = new HashSet<int>();
-        int m = 0;
+        double wm = 0;
         foreach (var a in ta)
             for (int j = 0; j < tb.Length; j++)
-                if (!used.Contains(j) && Eq(a, tb[j])) { used.Add(j); m++; break; }
-        double s = 0.5 * (2.0 * m / (ta.Length + tb.Length) + (double)m / Math.Min(ta.Length, tb.Length));
+                if (!used.Contains(j) && Eq(a, tb[j])) { used.Add(j); wm += Idf(tb[j]); break; }
+        double wa = ta.Sum(Idf), wb = tb.Sum(Idf);
+        double s = 0.5 * (2.0 * wm / (wa + wb) + wm / Math.Min(wa, wb));
         bool close = false;
         if (qa.Count > 0 && qb.Count > 0)
         {
             double best = qa.SelectMany(x => qb.Select(y => Math.Abs(x - y) / Math.Max(x, y))).Min();
-            if (best <= 0.001) { }
+            if (best <= 0.001) s += 0.05; // объём/вес совпал точно
             else if (best <= 0.10) { close = true; s *= 0.9; }
             else s *= 0.5;
         }
@@ -114,6 +126,11 @@ static class Matcher
             var n = Norm(x.Name);
             return (x.Row, x.Name, N: n, Tok: Toks(n), Q: Qty(n));
         }).ToList();
+        docs = Math.Max(1, items.Count);
+        df = new Dictionary<string, int>();
+        foreach (var it in items)
+            foreach (var tk in it.Tok.Distinct())
+                df[tk] = df.TryGetValue(tk, out var c) ? c + 1 : 1;
 
         var res = new List<MatchResult>();
         foreach (var t in tags)
@@ -128,7 +145,7 @@ static class Matcher
             var n = Norm(t.Name);
             var ta = Toks(n); var qa = Qty(n);
             var sc = items.Select(it => (it, r: Score(ta, it.Tok, qa, it.Q)))
-                          .Select(x => (x.it, r: (Score: x.r.Score * Extra(n, x.it.N), x.r.Close)))
+                          .Select(x => (x.it, r: (Score: Math.Min(1.0, (x.r.Score + PctBonus(n, x.it.N)) * Extra(n, x.it.N)), x.r.Close)))
                           .OrderByDescending(x => x.r.Score).Take(2).ToList();
             if (sc.Count == 0) { res.Add(new(t, 0, "", 0, "Не найдено", "Лист2 пуст")); continue; }
             var best = sc[0]; double second = sc.Count > 1 ? sc[1].r.Score : 0;

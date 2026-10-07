@@ -104,20 +104,24 @@ static class Ocr
 
     static async Task<PaddleOcrResult> RunOcr(Mat src)
     {
-        var e = Engine;
-        try { return await e.Run(src); }
-        catch (Exception) when (!fallback)
+        for (int attempt = 0; ; attempt++)
         {
-            lock (Gate)
+            var e = Engine;
+            try { return await e.Run(src); }
+            catch (Exception) when (attempt < 2)
             {
-                if (!fallback)
+                lock (Gate)
                 {
-                    fallback = true;
-                    engine = Create(PaddleDevice.Blas());
-                    try { e.Dispose(); } catch { }
+                    // первый сбой — переключаемся с MKLDNN на обычный режим CPU; дальше просто повторяем
+                    if (!fallback && ReferenceEquals(e, engine))
+                    {
+                        fallback = true;
+                        engine = Create(PaddleDevice.Blas());
+                        try { e.Dispose(); } catch { }
+                    }
                 }
+                await Task.Delay(300);
             }
-            return await Engine.Run(src);
         }
     }
 
@@ -209,7 +213,9 @@ static class Parsers
     // Название товара: строки -> только осмысленные токены.
     static string Name(IEnumerable<W> ws)
     {
-        var s = string.Join(" ", Lines(ws).Select(l => string.Join(" ", l.Where(x => Txt.Keep(x.Text)).Select(x => x.Text))));
+        // слипшиеся слова «ДобрыйМанго» -> «Добрый Манго»
+        var s = string.Join(" ", Lines(ws).Select(l => string.Join(" ",
+            l.SelectMany(x => Regex.Split(x.Text, @"(?<=[а-яё])(?=[А-ЯЁ][а-яё])")).Where(Txt.Keep))));
         return Regex.Replace(s, @"\s+", " ").Trim();
     }
 
@@ -234,13 +240,32 @@ static class Parsers
 
     // Цена из строки «Цена: 399.00 руб.» (Агротек): берётся только число сразу после «Цена:».
     // Без точки: 39900 -> 399.00, 6250 -> 62.50.
+    static readonly Regex MoneyRx = new(@"^\d{1,5}[.,][\dоОoO]{2}$", RegexOptions.Compiled);
+
+    // слова той же строки справа от w (строго по высоте, без соседних строк)
+    static IEnumerable<W> RightOnLine(W w, List<W> words) =>
+        words.Where(x => x != w && Math.Abs(x.Cy - w.Cy) < w.H * 0.3 && x.H < w.H * 1.6 && x.Left >= w.Right - w.H * 0.5)
+             .OrderBy(x => x.Left);
+
     static decimal? LinePrice(W p, List<W> words)
     {
+        double H = p.H;
+        // 1) число вида 228.00 справа от «Цена» (допускается наклон ценника — чуть ниже/выше)
+        var money = words.Where(x => x != p && MoneyRx.IsMatch(x.Text) && x.Left >= p.Left + H * 0.5 && x.Left < p.Right + H * 8
+                                     && x.Cy > p.Top - H * 0.6 && x.Cy < p.Bottom + H * 1.5)
+                         .OrderBy(x => Math.Abs(x.Cy - p.Cy) * 2 + Math.Max(0, x.Left - p.Right))
+                         .FirstOrDefault();
+        if (money != null)
+        {
+            var mt = money.Text.Replace(',', '.').Replace('о', '0').Replace('О', '0').Replace('o', '0').Replace('O', '0');
+            return Dec(mt);
+        }
+
+        // 2) разбор строки «Цена: 39900 руб.» (точка не прочиталась)
         var sb = new System.Text.StringBuilder();
         double prevR = p.Right;
         sb.Append(p.Text).Append(' ');
-        foreach (var x in words.Where(x => x != p && Math.Abs(x.Cy - p.Cy) < p.H * 0.7 && x.Left >= p.Left)
-                               .OrderBy(x => x.Left))
+        foreach (var x in RightOnLine(p, words))
         {
             if (x.Left - prevR > p.H * 2.5) break;
             sb.Append(x.Text).Append(' ');
@@ -356,31 +381,41 @@ static class Parsers
     public static List<Row> Agrotek(List<W> words, string file)
     {
         var rows = new List<Row>();
-        var prices = words.Where(x => Regex.IsMatch(x.Text, @"^[ЦU]ен[аa]", RegexOptions.IgnoreCase)).OrderBy(x => x.Top).ToList();
+        var prices = words.Where(x => Regex.IsMatch(x.Text, @"^[ЦUПДц]?[еe][нH][аa][:.]?$|^[ЦUПДц][еe][нH][аa]", RegexOptions.IgnoreCase)
+                                      && !Lc(x, "роизв"))
+                          .OrderBy(x => x.Top).ToList();
         foreach (var p in prices)
         {
             double H = p.H;
             // ширина ценника ≈ 1.45 × ширина строки «Цена: 399.00 руб.»
             double lineR = p.Right;
-            foreach (var x in words.Where(x => x != p && Math.Abs(x.Cy - p.Cy) < H * 0.7 && x.Left >= p.Left).OrderBy(x => x.Left))
+            foreach (var x in RightOnLine(p, words))
             {
                 if (x.Left - lineR > H * 2.5) break;
                 lineR = x.Right;
             }
-            double wTag = Math.Max((lineR - p.Left) * 1.45, H * 8);
+            double wTag = Math.Max((lineR - p.Left) * 1.45, H * 6);
             double xl = p.Left - H * 0.8, xr = p.Left + wTag;
 
-            // шапка этого ценника — ближайшая строка с «Маркет»/«ООО» над «Цена»
-            var hdr = words.Where(x => Txt.IsHeaderText(x.Text) && x.Bottom < p.Top && x.Top > p.Top - H * 10
-                                       && x.Cx > xl - H && x.Cx < xr + H)
-                           .OrderByDescending(x => x.Top).FirstOrDefault();
+            // шапка этого ценника — ближайшая над «Цена», начинается у левого края ценника;
+            // в том же ряду предпочитается полная («...Маркет...»), а не обрывок «ООО» соседнего ценника
+            var hds = words.Where(x => Txt.IsHeaderText(x.Text) && x.Cy < p.Top && x.Top > p.Top - H * 10
+                                       && x.Right > xl && x.Left < p.Left + wTag * 0.6).ToList();
+            W? hdr = null;
+            if (hds.Count > 0)
+            {
+                var near = hds.OrderByDescending(x => x.Top).First();
+                hdr = hds.Where(x => Txt.IsFullHeader(x.Text) && Math.Abs(x.Cy - near.Cy) < H * 1.5)
+                         .OrderByDescending(x => x.Top).FirstOrDefault() ?? near;
+            }
             double top = p.Top - H * 7;
             if (hdr != null)
             {
                 var hl = words.Where(x => Math.Abs(x.Cy - hdr.Cy) < hdr.H * 0.6 && x.Cx > xl - H * 2 && x.Cx < xr + H * 2).ToList();
+                if (hl.Count == 0) hl.Add(hdr);
                 xl = Math.Max(Math.Min(xl, hl.Min(x => x.Left) - H * 0.5), p.Left - H * 2);
                 xr = Math.Min(Math.Max(xr, hl.Max(x => x.Right) + H * 0.5), p.Left + wTag * 1.3);
-                top = hdr.Bottom;
+                top = hdr.Cy + hdr.H * 0.2; // у наклонного ценника рамка шапки высокая — берём от её середины
             }
             // без шапки: не залезать на ценник выше (его «Цена», «Производитель», дата)
             var stop = words.Where(x => x != p && x.Cx >= xl && x.Cx <= xr && x.Bottom < p.Top && x.Top > top
@@ -392,11 +427,15 @@ static class Parsers
                                         && !Txt.IsHeaderText(x.Text)).ToList();
             var code = area.Where(x => Code6.IsMatch(x.Text)).OrderBy(x => x.Top).FirstOrDefault();
 
-            // строка «Ед.: 1 шт» — первая под шапкой; если она распозналась, отбрасываем целиком
-            var lines = Lines(area);
-            if (lines.Count > 0 && lines[0].Any(x => EdRx.IsMatch(x.Text) || Code6.IsMatch(x.Text)))
-                lines.RemoveAt(0);
-            var name = Name(lines.SelectMany(l => l));
+            // строка «Ед.: 1 шт  код» набрана мельче названия и стоит над ним: отбрасываем мелкие слова над названием
+            var big = area.Where(x => Txt.Keep(x.Text) && Regex.IsMatch(x.Text, @"[^\W\d_]{3,}")).ToList();
+            if (big.Count > 0)
+            {
+                double nameH = big.Max(x => x.H);
+                var nameTop = big.Where(x => x.H >= nameH * 0.75).Min(x => x.Cy);
+                area = area.Where(x => !(x.H < nameH * 0.75 && x.Cy < nameTop - x.H * 0.4) && !EdRx.IsMatch(x.Text)).ToList();
+            }
+            var name = Name(area);
             rows.Add(new Row(file, name, LinePrice(p, words), code?.Text ?? ""));
         }
         return rows;

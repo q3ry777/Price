@@ -23,6 +23,12 @@ static class Txt
         w = Regex.Replace(w, @"^(\d[\d.,оОoO]*)r$", "$1г");
         w = Regex.Replace(w, @"^(\d[\d.,оОoO]*)[πn]$", "$1л");
         w = w.Replace('π', 'п');
+        w = Regex.Replace(w, @"^(\d+[.,]?\d*)\.(г|кг|мл|л)$", "$1$2");                 // 0,7.л -> 0,7л
+        // «ЗБОг» -> «360г»: число из букв-двойников перед единицей
+        var lm = Regex.Match(w, @"^([ЗзБбОо\d]{2,4})(г|кг|мл|л)$");
+        if (lm.Success && !Regex.IsMatch(lm.Groups[1].Value, @"^\d+$") && Regex.IsMatch(lm.Groups[1].Value, @"[ЗзБб\d]"))
+            w = new string(lm.Groups[1].Value.Select(c => c switch { 'З' or 'з' => '3', 'Б' or 'б' => '6', 'О' or 'о' => '0', _ => c }).ToArray())
+                + lm.Groups[2].Value;
 
         bool hasCyr = Cyr.IsMatch(w), hasLat = Lat.IsMatch(w);
         if (hasCyr && hasLat)
@@ -63,11 +69,18 @@ static class Txt
         return w;
     }
 
-    public static bool IsHeaderText(string t)
+    public static bool IsFullHeader(string t)
     {
         var l = t.ToLowerInvariant();
         return l.Contains("аркет") || l.Contains("маркет") || l.Contains("mapkem") || l.Contains("apkem")
-               || l.Contains("pomek") || l.Contains("ромек") || Regex.IsMatch(l, @"^[\""“«]?[оo0]{3}\b");
+               || l.Contains("pomek") || l.Contains("ромек") || l.Contains("аркео");
+    }
+
+    public static bool IsHeaderText(string t)
+    {
+        var l = t.ToLowerInvariant();
+        return IsFullHeader(t) || Regex.IsMatch(l, @"^[\""“«]?[оo0]{3}\b") || l.Contains("\"агрот")
+               || l.Contains("свооо") || Regex.IsMatch(l, @"(^|[^\d.,])[оo0]{3}$");
     }
 
     static readonly Regex LetterRun = new(@"[^\W\d_]+", RegexOptions.Compiled);

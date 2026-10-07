@@ -24,7 +24,7 @@ static class Qr
             using var src = Image.FromStream(ms, false, false);
             ApplyExifOrientation(src);
 
-            double k = Math.Min(1.0, (double)MaxSide / Math.Max(src.Width, src.Height));
+            double k = Math.Min(2.0, (double)MaxSide / Math.Max(src.Width, src.Height)); // мелкий QR: увеличить
             int w = Math.Max(1, (int)(src.Width * k)), h = Math.Max(1, (int)(src.Height * k));
             using var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(bmp))
