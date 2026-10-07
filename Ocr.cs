@@ -36,14 +36,17 @@ static class Ocr
             ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
         var res = await engine.RecognizeAsync(bmp);
         return res.Lines.SelectMany(l => l.Words)
-            .Select(w => new W(w.Text, w.BoundingRect.Left, w.BoundingRect.Top, w.BoundingRect.Right, w.BoundingRect.Bottom))
+            .Select(w => new W(w.Text, w.BoundingRect.Left / k, w.BoundingRect.Top / k,
+                               (w.BoundingRect.Left + w.BoundingRect.Width) / k,
+                               (w.BoundingRect.Top + w.BoundingRect.Height) / k))
             .ToList();
     }
 
     public static async Task<List<TagRow>> Recognize(string path)
     {
         var words = await ReadWords(path);
-        var (key, rows) = Parsers.Auto(words, Path.GetFileName(path));
+        var qrs = await Task.Run(() => Qr.Find(path));
+        var (key, rows) = Parsers.Auto(words, qrs, Path.GetFileName(path));
         return rows.Select(r => new TagRow(key, r)).ToList();
     }
 }
@@ -124,44 +127,51 @@ static class Parsers
     }
 
     // ---------- Автоопределение сети по виду ценника ----------
-    public static (string Key, List<Row> Rows) Auto(List<W> words, string file)
+    // ---------- Определение сети по признакам ----------
+    //  Агротек  — шапка ООО "Агротек Маркет - СВ"
+    //  Оптовик  — две цены: РОЗНИЧНАЯ и ОПТОВАЯ (пишем розничную)
+    //  Юкидим   — шапка "Макеров А.В. ИП"
+    //  КБ       — QR слева ВНИЗУ, под ценой
+    //  Бристоль — QR слева ВВЕРХУ, над ценой
+    //  если QR не найден: название над ценой -> КБ, под ценой -> Бристоль
+    static bool Has(List<W> words, params string[] parts) =>
+        words.Any(x => { var t = x.Text.ToLowerInvariant(); return parts.Any(s => t.Contains(s)); });
+
+    static List<Row> OrNotFound(List<Row> r, string file) =>
+        r.Count > 0 ? r : new List<Row> { new Row(file, "НЕ НАЙДЕНО", null, "") };
+
+    public static (string Key, List<Row> Rows) Auto(List<W> words, List<QrBox> qrs, string file)
     {
         var promo = Promo(words, file);
         if (promo.Count > 0) return ("", promo);
 
-        // Агротек: на ценнике шапка ООО "Агротек Маркет - СВ"
-        bool agro = words.Any(x =>
-        {
-            var t = x.Text.ToLowerInvariant();
-            return t.Contains("агротек") || t.Contains("гротек");
-        });
-        if (agro)
-        {
-            var a = Agrotek(words, file);
-            return ("agrotek", a.Count > 0 ? a : new List<Row> { new Row(file, "НЕ НАЙДЕНО", null, "") });
-        }
+        if (Has(words, "агротек", "гротек"))
+            return ("agrotek", OrNotFound(Agrotek(words, file), file));
 
-        if (words.Any(x => x.Text.StartsWith("РОЗНИЧ", StringComparison.OrdinalIgnoreCase)))
-        {
-            var r = Optovik(words, file);
-            if (r.Count > 0) return ("optovik", r);
-        }
-        var ag = Agrotek(words, file);
-        if (ag.Count > 0) return ("agrotek", ag);
-        var yu = Yukidim(words, file);
-        if (yu.Count > 0) return ("yukidim", yu);
+        if (Has(words, "розничн", "озничн") && Has(words, "оптов"))
+            return ("optovik", OrNotFound(Optovik(words, file), file));
 
-        // КБ или Бристоль: название сверху цены (КБ) или снизу (Бристоль)
+        if (Has(words, "макеров", "акеров"))
+            return ("yukidim", OrNotFound(Yukidim(words, file), file));
+
         var big = BigNumbers(words);
         if (big.Count > 0)
         {
             var pr = big[0];
+            // QR, относящийся к этому ценнику: левее/под ценой (КБ) или левее/над ценой (Бристоль)
+            bool NearX(QrBox q) => q.Cx >= pr.Left - 4.0 * pr.H && q.Cx <= pr.Right + 0.5 * pr.H;
+            bool below = qrs.Any(q => NearX(q) && q.Cy > pr.Bottom - 0.2 * pr.H && q.Cy < pr.Bottom + 2.5 * pr.H);
+            bool above = qrs.Any(q => NearX(q) && q.Cy < pr.Top + 0.2 * pr.H && q.Cy > pr.Top - 2.5 * pr.H);
+            if (below && !above) return ("krasnoe", OrNotFound(Kb(words, file), file));
+            if (above && !below) return ("bristol", OrNotFound(Bristol(words, file), file));
+
+            // запасной признак: где название относительно цены
             bool InX(W x) => x.Cx >= pr.Left - 2.5 * pr.H && x.Cx <= pr.Right + 2.2 * pr.H
                              && LettersRx.IsMatch(x.Text) && !Skip.Contains(x.Text);
-            int above = words.Count(x => InX(x) && x.Cy < pr.Top && x.Cy > pr.Top - 3.0 * pr.H);
-            int below = words.Count(x => InX(x) && x.Cy > pr.Bottom && x.Cy < pr.Bottom + 2.8 * pr.H);
-            if (above > below) return ("krasnoe", Kb(words, file));
-            if (below > above) return ("bristol", Bristol(words, file));
+            int nAbove = words.Count(x => InX(x) && x.Cy < pr.Top && x.Cy > pr.Top - 3.0 * pr.H);
+            int nBelow = words.Count(x => InX(x) && x.Cy > pr.Bottom && x.Cy < pr.Bottom + 2.8 * pr.H);
+            if (nAbove > nBelow) return ("krasnoe", OrNotFound(Kb(words, file), file));
+            if (nBelow > nAbove) return ("bristol", OrNotFound(Bristol(words, file), file));
         }
         return ("", new List<Row> { new Row(file, "НЕ НАЙДЕНО", null, "") });
     }
