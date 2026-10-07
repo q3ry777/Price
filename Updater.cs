@@ -48,8 +48,15 @@ static class Updater
         return null;
     }
 
-    // Скачивает архив, распаковывает и запускает скрипт, который после выхода программы
-    // подменяет файлы и запускает её заново. После вызова нужно закрыть приложение.
+    static string DataDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PriceTagOcr");
+    static string LogPath => Path.Combine(DataDir, "update.log");
+
+    static string Ps(string s) => "'" + s.Replace("'", "''") + "'";
+
+    // Скачивает архив, распаковывает и запускает PowerShell-скрипт, который ждёт выхода программы,
+    // копирует новые файлы (с повторами) и запускает программу заново. Результат пишется в update.log.
+    // После вызова приложение нужно закрыть (Environment.Exit).
     public static async Task ApplyAsync(Release rel, string token)
     {
         string work = Path.Combine(Path.GetTempPath(), "PriceTagOcr_update");
@@ -71,15 +78,59 @@ static class Updater
 
         string newDir = Path.Combine(work, "new");
         ZipFile.ExtractToDirectory(zip, newDir);
-        string appDir = AppContext.BaseDirectory.TrimEnd('\\');
+        if (!File.Exists(Path.Combine(newDir, "PriceTagOcr.exe")))
+            throw new Exception("В архиве обновления нет PriceTagOcr.exe.");
+
+        string appDir = AppContext.BaseDirectory.TrimEnd('\\', '/');
         string exe = Environment.ProcessPath!;
-        string cmd = Path.Combine(work, "update.cmd");
-        File.WriteAllText(cmd,
-            "@echo off\r\nchcp 65001 >nul\r\ntimeout /t 3 /nobreak >nul\r\n" +
-            $"xcopy \"{newDir}\\*\" \"{appDir}\\\" /E /Y /I /Q >nul\r\n" +
-            $"start \"\" \"{exe}\"\r\n",
-            new UTF8Encoding(false));
-        Process.Start(new ProcessStartInfo(cmd) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden });
+        Directory.CreateDirectory(DataDir);
+        try { File.Delete(LogPath); } catch { }
+
+        string script = Path.Combine(work, "update.ps1");
+        string ps =
+$@"$ErrorActionPreference = 'Stop'
+$log = {Ps(LogPath)}
+$ok = $false
+try {{
+    Wait-Process -Id {Environment.ProcessId} -Timeout 60 -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 30 -and -not $ok; $i++) {{
+        try {{
+            Copy-Item -Path (Join-Path {Ps(newDir)} '*') -Destination {Ps(appDir)} -Recurse -Force
+            $ok = $true
+        }} catch {{
+            $err = $_.Exception.Message
+            Start-Sleep -Seconds 1
+        }}
+    }}
+    if ($ok) {{ 'OK {rel.Version.ToString(3)}' | Out-File -FilePath $log -Encoding utf8 }}
+    else {{ ('ERROR ' + $err) | Out-File -FilePath $log -Encoding utf8 }}
+}} catch {{
+    ('ERROR ' + $_.Exception.Message) | Out-File -FilePath $log -Encoding utf8
+}}
+Start-Process -FilePath {Ps(exe)}
+";
+        File.WriteAllText(script, ps, new UTF8Encoding(true)); // BOM: PowerShell 5 корректно читает кириллицу в путях
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{script}\"",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+    }
+
+    // Результат прошлого обновления (null — обновления не было). Лог удаляется после чтения.
+    public static string? TakeLastResult()
+    {
+        try
+        {
+            if (!File.Exists(LogPath)) return null;
+            var s = File.ReadAllText(LogPath).Trim();
+            File.Delete(LogPath);
+            return s;
+        }
+        catch { return null; }
     }
 }
 

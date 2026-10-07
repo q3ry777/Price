@@ -100,7 +100,17 @@ class MainForm : Form
         };
         FormClosing += (_, _) => SaveSettings();
         btnUpd.Click += async (_, _) => await CheckUpdate(false);
-        Shown += async (_, _) => { if (chkAutoUpd.Checked) await CheckUpdate(true); };
+        Shown += async (_, _) =>
+        {
+            var last = Updater.TakeLastResult();
+            if (last != null)
+            {
+                if (last.StartsWith("OK")) lbl.Text = $"Обновлено до версии {Updater.Current.ToString(3)}";
+                else MessageBox.Show("Не удалось установить обновление:\n" + last +
+                                     "\n\nСкачайте новую версию со страницы Releases и распакуйте вручную.");
+            }
+            if (chkAutoUpd.Checked) await CheckUpdate(true);
+        };
     }
 
     // ---------- обновление ----------
@@ -126,8 +136,10 @@ class MainForm : Form
                 return;
             }
             lbl.Text = "Скачивание обновления…";
+            btnStart.Enabled = false; btnUpd.Enabled = false;
             await Updater.ApplyAsync(rel, tbToken.Text);
-            Application.Exit();
+            SaveSettings();
+            Environment.Exit(0); // сразу освобождаем файлы, чтобы скрипт мог их заменить
         }
         catch (Exception ex)
         {
