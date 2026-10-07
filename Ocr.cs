@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 using OpenCvSharp;
 using Sdcb.PaddleInference;
 using Sdcb.PaddleOCR;
+using Sdcb.PaddleOCR.Models;
+using Sdcb.PaddleOCR.Models.Details;
 using Sdcb.PaddleOCR.Models.Local;
 
 sealed record W(string Text, double Left, double Top, double Right, double Bottom)
@@ -17,14 +19,56 @@ record TagRow(string Key, Row Row);
 // Распознавание текста: PaddleOCR (PP-OCRv5, модель для русского языка), полностью офлайн.
 static class Ocr
 {
+    // Модель распознавания для русского (официальная PP-OCRv5 eslav): кладётся в сборку в models\eslav_rec;
+    // если её нет (запуск из исходников) — скачивается один раз в %APPDATA%\PriceTagOcr\models.
+    const string RecUrl = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/eslav_PP-OCRv5_mobile_rec_infer.tar";
+    static readonly string[] RecFiles = { "inference.json", "inference.pdiparams", "inference.yml" };
+
+    static bool ModelReady(string dir) => RecFiles.All(f => File.Exists(Path.Combine(dir, f)));
+
+    static string RecModelDir()
+    {
+        string bundled = Path.Combine(AppContext.BaseDirectory, "models", "eslav_rec");
+        if (ModelReady(bundled)) return bundled;
+        string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                                    "PriceTagOcr", "models", "eslav_rec");
+        if (ModelReady(cache)) return cache;
+        try
+        {
+            Directory.CreateDirectory(cache);
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+            using var stream = http.GetStreamAsync(RecUrl).GetAwaiter().GetResult();
+            using var tar = new System.Formats.Tar.TarReader(stream);
+            System.Formats.Tar.TarEntry? e;
+            while ((e = tar.GetNextEntry()) != null)
+            {
+                var name = Path.GetFileName(e.Name);
+                if (e.DataStream != null && RecFiles.Contains(name))
+                    e.ExtractToFile(Path.Combine(cache, name), true);
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new Exception("Не удалось скачать модель распознавания: " + ex.Message +
+                                ". Скачайте готовую сборку со страницы Releases — модель там уже есть.");
+        }
+        if (!ModelReady(cache)) throw new Exception("Модель распознавания скачана не полностью.");
+        return cache;
+    }
+
     // Движок тяжёлый: держим несколько экземпляров и раздаём им фото по очереди.
+    // Детектор текста — встроенный (PP-OCRv5), распознавание — русская модель; классификатор поворота не нужен.
     static readonly Lazy<QueuedPaddleOcrAll> Engine = new(() =>
-        new QueuedPaddleOcrAll(() => new PaddleOcrAll(LocalFullModels.EastSlavicV5, PaddleDevice.Mkldnn())
+    {
+        var model = new FullOcrModel(LocalDetectionModel.ChineseV5,
+                                     new FileRecognizationModel(RecModelDir(), "", ModelVersion.V5));
+        return new QueuedPaddleOcrAll(() => new PaddleOcrAll(model, PaddleDevice.Mkldnn())
         {
             AllowRotateDetection = true,
             Enable180Classification = false,
             Detector = { MaxSize = 1600 } // мелкий текст ценника на большом фото: не ужимать сильно
-        }, consumerCount: Math.Clamp(Environment.ProcessorCount / 4, 1, 3)));
+        }, consumerCount: Math.Clamp(Environment.ProcessorCount / 4, 1, 3));
+    });
 
     // Строки PaddleOCR разбиваются на слова с примерными координатами (пропорционально числу символов),
     // чтобы разбор ценников работал с положением слов.

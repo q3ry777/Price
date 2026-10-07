@@ -4,3 +4,5 @@ out/
 publish/
 *.zip
 .vs/
+models/
+*.tar

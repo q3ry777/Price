@@ -34,6 +34,16 @@ jobs:
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
+      - name: Модель распознавания (русский, PP-OCRv5)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/eslav_PP-OCRv5_mobile_rec_infer.tar -OutFile eslav.tar
+          New-Item -ItemType Directory -Force models\eslav_rec | Out-Null
+          tar -xf eslav.tar -C models
+          Get-ChildItem models -Recurse -File | Where-Object { $_.Name -in 'inference.json','inference.pdiparams','inference.yml' } | Move-Item -Destination models\eslav_rec -Force
+          Get-ChildItem models\eslav_rec | Format-Table Name, Length
+          foreach ($f in 'inference.json','inference.pdiparams','inference.yml') { if (-not (Test-Path "models\eslav_rec\$f")) { throw "нет $f" } }
+
       - name: Сборка
         shell: pwsh
         run: dotnet publish PriceTagOcr.csproj -c Release -r win-x64 --self-contained false -p:Version=${{ steps.ver.outputs.version }} -o publish
