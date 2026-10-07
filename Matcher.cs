@@ -69,6 +69,24 @@ static class Matcher
 
     static bool Eq(string a, string b) => a == b || (a.Length >= 4 && b.Length >= 4 && Lev(a, b) <= 1);
 
+    static readonly Regex PctRx = new(@"(\d+(?:[.,]\d+)?)\s*%", RegexOptions.Compiled);
+    static readonly Regex NoRx = new(@"№\s*(\d+)", RegexOptions.Compiled);
+
+    static List<double> Pct(string s) => PctRx.Matches(s)
+        .Select(x => double.Parse(x.Groups[1].Value.Replace(',', '.'), System.Globalization.CultureInfo.InvariantCulture)).ToList();
+    static List<string> Nos(string s) => NoRx.Matches(s).Select(x => x.Groups[1].Value).ToList();
+
+    // Жирность/крепость (2,5% / 1,5%) и номер (№1 / №2) различают похожие товары.
+    static double Extra(string a, string b)
+    {
+        double k = 1;
+        var pa = Pct(a); var pb = Pct(b);
+        if (pa.Count > 0 && pb.Count > 0 && !pa.Any(x => pb.Any(y => Math.Abs(x - y) < 0.01))) k *= 0.6;
+        var na = Nos(a); var nb = Nos(b);
+        if (na.Count > 0 && nb.Count > 0 && !na.Intersect(nb).Any()) k *= 0.6;
+        return k;
+    }
+
     static (double Score, bool Close) Score(string[] ta, string[] tb, List<double> qa, List<double> qb)
     {
         if (ta.Length == 0 || tb.Length == 0) return (0, false);
@@ -83,7 +101,7 @@ static class Matcher
         {
             double best = qa.SelectMany(x => qb.Select(y => Math.Abs(x - y) / Math.Max(x, y))).Min();
             if (best <= 0.001) { }
-            else if (best <= 0.10) close = true;
+            else if (best <= 0.10) { close = true; s *= 0.9; }
             else s *= 0.5;
         }
         return (s, close);
@@ -94,7 +112,7 @@ static class Matcher
         var items = list.Select(x =>
         {
             var n = Norm(x.Name);
-            return (x.Row, x.Name, Tok: Toks(n), Q: Qty(n));
+            return (x.Row, x.Name, N: n, Tok: Toks(n), Q: Qty(n));
         }).ToList();
 
         var res = new List<MatchResult>();
@@ -110,6 +128,7 @@ static class Matcher
             var n = Norm(t.Name);
             var ta = Toks(n); var qa = Qty(n);
             var sc = items.Select(it => (it, r: Score(ta, it.Tok, qa, it.Q)))
+                          .Select(x => (x.it, r: (Score: x.r.Score * Extra(n, x.it.N), x.r.Close)))
                           .OrderByDescending(x => x.r.Score).Take(2).ToList();
             if (sc.Count == 0) { res.Add(new(t, 0, "", 0, "Не найдено", "Лист2 пуст")); continue; }
             var best = sc[0]; double second = sc.Count > 1 ? sc[1].r.Score : 0;
