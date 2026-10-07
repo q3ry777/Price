@@ -1,0 +1,416 @@
+using System.Text.Json;
+using ClosedXML.Excel;
+
+static class Program
+{
+    [STAThread]
+    static void Main()
+    {
+        ApplicationConfiguration.Initialize();
+        Application.Run(new MainForm());
+    }
+}
+
+record Row(string File, string Name, decimal? Price, string Code);
+record Chain(string Name, int Col);
+record ChainRows(Chain Chain, List<Row> Rows);
+
+class MainForm : Form
+{
+    static readonly string SettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PriceTagOcr", "settings.json");
+
+    readonly TextBox tbTpl = new() { Dock = DockStyle.Fill, PlaceholderText = "Файл хаммеры.xlsx" };
+    readonly TextBox tbIn = new() { Dock = DockStyle.Fill, PlaceholderText = "Папка с фото (все сети вместе)" };
+    readonly TextBox tbOut = new() { Dock = DockStyle.Fill, PlaceholderText = "Куда сохранить результат (.xlsx)" };
+    readonly Button btnTpl = new() { Text = "Файл хаммеры…", Dock = DockStyle.Fill };
+    readonly Button btnIn = new() { Text = "Папка с фото…", Dock = DockStyle.Fill };
+    readonly Button btnOut = new() { Text = "Сохранить в…", Dock = DockStyle.Fill };
+    readonly Button btnStart = new() { Text = "Старт", Dock = DockStyle.Fill };
+    readonly CheckBox chkDate = new() { Text = "Только фото начиная с даты:", AutoSize = true, Anchor = AnchorStyles.Left };
+    readonly DateTimePicker dtp = new() { Format = DateTimePickerFormat.Short, Width = 110 };
+    readonly CheckBox chkAutoUpd = new() { Text = "Проверять обновления при запуске", AutoSize = true, Checked = true };
+    readonly CheckBox chkAutostart = new() { Text = "Запускать вместе с Windows", AutoSize = true };
+    readonly TextBox tbToken = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true,
+        PlaceholderText = "Токен GitHub (нужен, только если репозиторий приватный)" };
+    readonly Button btnUpd = new() { Text = "Обновления", Dock = DockStyle.Fill };
+    readonly ProgressBar pb = new() { Dock = DockStyle.Fill };
+    readonly Label lbl = new() { Dock = DockStyle.Fill, Text = "Готов", TextAlign = ContentAlignment.MiddleLeft };
+    Dictionary<string, string> saved = new();
+
+    public MainForm()
+    {
+        Text = $"Ценники → Excel  v{Updater.Current.ToString(3)}";
+        Size = new Size(740, 380);
+        StartPosition = FormStartPosition.CenterScreen;
+
+        var dateRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        dateRow.Controls.Add(chkDate); dateRow.Controls.Add(dtp);
+
+        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 9, Padding = new Padding(10) };
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
+        foreach (var h in new[] { 34, 34, 34, 34, 30, 34, 40, 24, 28 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        t.Controls.Add(tbTpl, 0, 0); t.Controls.Add(btnTpl, 1, 0);
+        t.Controls.Add(tbIn, 0, 1); t.Controls.Add(btnIn, 1, 1);
+        t.Controls.Add(tbOut, 0, 2); t.Controls.Add(btnOut, 1, 2);
+        t.Controls.Add(dateRow, 0, 3); t.SetColumnSpan(dateRow, 2);
+        var optRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        optRow.Controls.Add(chkAutoUpd); optRow.Controls.Add(chkAutostart);
+        t.Controls.Add(optRow, 0, 4); t.SetColumnSpan(optRow, 2);
+        t.Controls.Add(tbToken, 0, 5); t.Controls.Add(btnUpd, 1, 5);
+        t.Controls.Add(btnStart, 0, 6); t.SetColumnSpan(btnStart, 2);
+        t.Controls.Add(pb, 0, 7); t.SetColumnSpan(pb, 2);
+        t.Controls.Add(lbl, 0, 8); t.SetColumnSpan(lbl, 2);
+        Controls.Add(t);
+
+        btnTpl.Click += (_, _) =>
+        {
+            using var d = new OpenFileDialog { Filter = "Excel|*.xlsx" };
+            if (d.ShowDialog() == DialogResult.OK) tbTpl.Text = d.FileName;
+        };
+        btnIn.Click += (_, _) =>
+        {
+            using var d = new FolderBrowserDialog();
+            if (d.ShowDialog() == DialogResult.OK) tbIn.Text = d.SelectedPath;
+        };
+        btnOut.Click += (_, _) =>
+        {
+            using var d = new SaveFileDialog { Filter = "Excel|*.xlsx", FileName = "ценники.xlsx" };
+            if (d.ShowDialog() == DialogResult.OK) tbOut.Text = d.FileName;
+        };
+        btnStart.Click += async (_, _) => await Run();
+
+        LoadSettings();
+
+        try { chkAutostart.Checked = Autostart.IsOn(); } catch { }
+        chkAutostart.CheckedChanged += (_, _) =>
+        {
+            try
+            {
+                if (chkAutostart.Checked && !Updater.CanSelfUpdate)
+                {
+                    MessageBox.Show("Автозапуск работает только из собранной версии (PriceTagOcr.exe), не из dotnet run.");
+                    chkAutostart.Checked = false;
+                    return;
+                }
+                Autostart.Set(chkAutostart.Checked);
+            }
+            catch (Exception ex) { MessageBox.Show("Не удалось изменить автозапуск: " + ex.Message); }
+        };
+        FormClosing += (_, _) => SaveSettings();
+        btnUpd.Click += async (_, _) => await CheckUpdate(false);
+        Shown += async (_, _) => { if (chkAutoUpd.Checked) await CheckUpdate(true); };
+    }
+
+    // ---------- обновление ----------
+    async Task CheckUpdate(bool silent)
+    {
+        try
+        {
+            lbl.Text = "Проверка обновлений…";
+            var rel = await Updater.CheckAsync(tbToken.Text);
+            if (rel == null)
+            {
+                lbl.Text = "Готов";
+                if (!silent) MessageBox.Show($"Установлена последняя версия ({Updater.Current.ToString(3)}).");
+                return;
+            }
+            if (MessageBox.Show($"Доступна версия {rel.Version.ToString(3)} (у вас {Updater.Current.ToString(3)}). Обновить сейчас?",
+                    "Обновление", MessageBoxButtons.YesNo) != DialogResult.Yes)
+            { lbl.Text = "Готов"; return; }
+            if (!Updater.CanSelfUpdate)
+            {
+                lbl.Text = "Готов";
+                MessageBox.Show("Самообновление работает только из собранной версии (PriceTagOcr.exe), не из dotnet run.");
+                return;
+            }
+            lbl.Text = "Скачивание обновления…";
+            await Updater.ApplyAsync(rel, tbToken.Text);
+            Application.Exit();
+        }
+        catch (Exception ex)
+        {
+            lbl.Text = "Готов";
+            if (!silent)
+                MessageBox.Show("Не удалось проверить обновления: " + ex.Message +
+                                "\n\nЕсли репозиторий приватный, укажите токен GitHub (право Contents: Read).");
+        }
+    }
+
+    // ---------- настройки ----------
+    void LoadSettings()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+                saved = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(SettingsPath)) ?? new();
+        }
+        catch { }
+        tbTpl.Text = saved.GetValueOrDefault("tpl", "");
+        tbIn.Text = saved.GetValueOrDefault("in", "");
+        tbOut.Text = saved.GetValueOrDefault("out", "");
+        chkAutoUpd.Checked = saved.GetValueOrDefault("autoUpdate", "1") == "1";
+        tbToken.Text = saved.GetValueOrDefault("token", "");
+        chkDate.Checked = saved.GetValueOrDefault("useDate", "") == "1";
+        dtp.Value = DateTime.TryParseExact(saved.GetValueOrDefault("date", ""), "yyyy-MM-dd",
+                        System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d)
+                    ? d : DateTime.Today.AddDays(-7);
+    }
+
+    void SaveSettings()
+    {
+        saved["tpl"] = tbTpl.Text.Trim();
+        saved["in"] = tbIn.Text.Trim();
+        saved["out"] = tbOut.Text.Trim();
+        saved["autoUpdate"] = chkAutoUpd.Checked ? "1" : "0";
+        saved["token"] = tbToken.Text.Trim();
+        saved["useDate"] = chkDate.Checked ? "1" : "0";
+        saved["date"] = dtp.Value.ToString("yyyy-MM-dd");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(saved));
+        }
+        catch { }
+    }
+
+    // ---------- сети из Лист2 ----------
+    static XLWorkbook OpenShared(string path)
+    {
+        // Копируем в память: ClosedXML читает поток и после конструктора, закрывать его нельзя.
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var ms = new MemoryStream();
+        fs.CopyTo(ms);
+        ms.Position = 0;
+        return new XLWorkbook(ms);
+    }
+
+    static List<Chain> ReadChains(XLWorkbook wb)
+    {
+        var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
+                  ?? throw new Exception("В файле нет листа «Лист2».");
+        var res = new List<Chain>();
+        int lastCol = ws2.Row(1).LastCellUsed()?.Address.ColumnNumber ?? 2;
+        for (int c = 3; c <= lastCol; c++)
+        {
+            var name = ws2.Cell(1, c).GetString().Trim();
+            if (name.Length > 0) res.Add(new Chain(name, c));
+        }
+        return res;
+    }
+
+    // ---------- дата фото ----------
+    static DateTime PhotoDate(string path)
+    {
+        try
+        {
+            using var ms = new MemoryStream(File.ReadAllBytes(path));
+            using var img = Image.FromStream(ms, false, false);
+            var pi = img.GetPropertyItem(0x9003); // DateTimeOriginal
+            var s = System.Text.Encoding.ASCII.GetString(pi!.Value ?? Array.Empty<byte>()).TrimEnd('\0');
+            if (DateTime.TryParseExact(s, "yyyy:MM:dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var d)) return d;
+        }
+        catch { }
+        return File.GetLastWriteTime(path);
+    }
+
+    void ShowError(Exception ex)
+    {
+        string log = Path.Combine(Path.GetDirectoryName(SettingsPath)!, "error.log");
+        try { Directory.CreateDirectory(Path.GetDirectoryName(log)!); File.WriteAllText(log, ex.ToString()); } catch { }
+        var top = string.Join("\n", (ex.StackTrace ?? "").Split('\n').Take(6));
+        MessageBox.Show($"{ex.GetType().Name}: {ex.Message}\n\n{top}\n\nПолный текст ошибки: {log}");
+    }
+
+    // ---------- запуск ----------
+    async Task Run()
+    {
+        string tpl = tbTpl.Text.Trim();
+        string dir = tbIn.Text.Trim();
+        if (!File.Exists(tpl)) { MessageBox.Show("Выберите файл хаммеры.xlsx."); return; }
+        if (!Directory.Exists(dir)) { MessageBox.Show("Выберите папку с фото."); return; }
+        if (string.IsNullOrWhiteSpace(tbOut.Text)) { MessageBox.Show("Укажите, куда сохранить результат."); return; }
+        if (string.Equals(Path.GetFullPath(tpl), Path.GetFullPath(tbOut.Text.Trim()), StringComparison.OrdinalIgnoreCase))
+        { MessageBox.Show("Сохраняйте результат в другой файл, чтобы не затереть исходный."); return; }
+        SaveSettings();
+
+        btnStart.Enabled = false;
+        try
+        {
+            DateTime? from = chkDate.Checked ? dtp.Value.Date : null;
+            var exts = new[] { ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp" };
+            lbl.Text = "Поиск фото…";
+            var jobs = await Task.Run(() =>
+            {
+                var list = new List<string>();
+                int skipped = 0;
+                var files = Directory.EnumerateFiles(dir)
+                    .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase);
+                foreach (var f in files)
+                {
+                    if (from is DateTime d && PhotoDate(f) < d) { skipped++; continue; }
+                    list.Add(f);
+                }
+                return (list, skipped);
+            });
+            if (jobs.list.Count == 0)
+            {
+                MessageBox.Show($"Нет фото для обработки (пропущено старых: {jobs.skipped}).");
+                lbl.Text = "Готов";
+                return;
+            }
+
+            pb.Maximum = jobs.list.Count; pb.Value = 0;
+            var results = new List<TagRow>[jobs.list.Count];
+            int done = 0;
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, jobs.list.Count),
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount - 1) },
+                async (i, ct) =>
+                {
+                    var f = jobs.list[i];
+                    try { results[i] = await Ocr.Recognize(f); }
+                    catch (Exception ex)
+                    {
+                        results[i] = new List<TagRow> { new("", new Row(Path.GetFileName(f), "ОШИБКА: " + ex.Message, null, "")) };
+                    }
+                    int n = Interlocked.Increment(ref done);
+                    BeginInvoke(() => { pb.Value = n; lbl.Text = $"{n} / {jobs.list.Count}"; });
+                });
+
+            var all = results.SelectMany(r => r).ToList();
+            string summary = "";
+            await Task.Run(() =>
+            {
+                using var wb = OpenShared(tpl);
+                var chains = ReadChains(wb);
+                bool Belongs(TagRow t, Chain c) => t.Key.Length > 0 && c.Name.Contains(t.Key, StringComparison.OrdinalIgnoreCase);
+                var perChain = chains
+                    .Select(c => new ChainRows(c, all.Where(t => Belongs(t, c)).Select(t => t.Row).ToList()))
+                    .Where(cr => cr.Rows.Count > 0).ToList();
+                var unknown = all.Where(t => !chains.Any(c => Belongs(t, c))).Select(t => t.Row).ToList();
+                if (unknown.Count > 0) perChain.Add(new ChainRows(new Chain("Сеть не определена", 0), unknown));
+
+                WriteRaw(wb, perChain);
+                summary = FillTemplate(wb, perChain);
+                wb.SaveAs(tbOut.Text.Trim());
+            });
+            lbl.Text = $"Готово: фото {jobs.list.Count}, пропущено старых: {jobs.skipped}. {summary}";
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { btnStart.Enabled = true; }
+    }
+
+    // ---------- Excel ----------
+    static string Unique(XLWorkbook wb, string name)
+    {
+        string n = name; int i = 2;
+        while (wb.Worksheets.Any(w => w.Name == n)) n = $"{name} ({i++})";
+        return n;
+    }
+
+    static void SetWidths(IXLWorksheet ws, params double[] w)
+    {
+        for (int i = 0; i < w.Length; i++) ws.Column(i + 1).Width = w[i];
+    }
+
+    static void Header(IXLWorksheet ws, params string[] h)
+    {
+        for (int c = 0; c < h.Length; c++) ws.Cell(1, c + 1).Value = h[c];
+        ws.Row(1).Style.Font.Bold = true;
+    }
+
+    static void WriteRaw(XLWorkbook wb, List<ChainRows> perChain)
+    {
+        var ws = wb.AddWorksheet(Unique(wb, "Ценники"));
+        Header(ws, "Сеть", "Наименование", "Цена", "Код", "Файл");
+        int r = 2;
+        foreach (var cr in perChain)
+            foreach (var x in cr.Rows)
+            {
+                ws.Cell(r, 1).Value = cr.Chain.Name;
+                ws.Cell(r, 2).Value = x.Name;
+                if (x.Price is decimal p) ws.Cell(r, 3).Value = (double)p;
+                ws.Cell(r, 4).Value = x.Code;
+                ws.Cell(r, 5).Value = x.File;
+                r++;
+            }
+        ws.Column(3).Style.NumberFormat.Format = "0.00";
+        SetWidths(ws, 18, 60, 10, 16, 22);
+    }
+
+    static string FillTemplate(XLWorkbook wb, List<ChainRows> perChain)
+    {
+        var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
+                  ?? throw new Exception("В файле нет листа «Лист2».");
+        int last = ws2.LastRowUsed()?.RowNumber() ?? 1;
+        var list = new List<(int Row, string Name)>();
+        for (int r = 2; r <= last; r++)
+        {
+            var n = ws2.Cell(r, 1).GetString();
+            if (!string.IsNullOrWhiteSpace(n)) list.Add((r, n));
+        }
+
+        var wm = wb.AddWorksheet(Unique(wb, "Сопоставление"));
+        Header(wm, "Сеть", "Файл", "Ценник", "Товар в Лист2", "Цена", "Совпадение, %", "Статус");
+        var wn = wb.AddWorksheet(Unique(wb, "Не найдено"));
+        Header(wn, "Сеть", "Файл", "Ценник", "Цена", "Причина");
+        int rm = 2, rn = 2, ok = 0, chk = 0, nf = 0;
+
+        foreach (var cr in perChain)
+        {
+            if (cr.Chain.Col == 0)
+            {
+                foreach (var x in cr.Rows)
+                {
+                    nf++;
+                    wn.Cell(rn, 1).Value = cr.Chain.Name;
+                    wn.Cell(rn, 2).Value = x.File;
+                    wn.Cell(rn, 3).Value = x.Name;
+                    if (x.Price is decimal pp) wn.Cell(rn, 4).Value = (double)pp;
+                    wn.Cell(rn, 5).Value = "не удалось определить сеть или нет её столбца в Лист2";
+                    rn++;
+                }
+                continue;
+            }
+
+            var res = Matcher.Run(cr.Rows, list);
+            foreach (var m in res)
+            {
+                if (m.Status != "Не найдено")
+                {
+                    var cell = ws2.Cell(m.ListRow, cr.Chain.Col);
+                    cell.Value = (double)m.Tag.Price!.Value;
+                    bool review = m.Status == "Проверить";
+                    if (review) { cell.Style.Fill.BackgroundColor = XLColor.Yellow; chk++; } else ok++;
+
+                    wm.Cell(rm, 1).Value = cr.Chain.Name;
+                    wm.Cell(rm, 2).Value = m.Tag.File;
+                    wm.Cell(rm, 3).Value = m.Tag.Name;
+                    wm.Cell(rm, 4).Value = m.ListName;
+                    wm.Cell(rm, 5).Value = (double)m.Tag.Price!.Value;
+                    wm.Cell(rm, 6).Value = Math.Round(m.Score * 100);
+                    wm.Cell(rm, 7).Value = m.Status;
+                    if (review) wm.Row(rm).Style.Fill.BackgroundColor = XLColor.Yellow;
+                    rm++;
+                }
+                else
+                {
+                    nf++;
+                    wn.Cell(rn, 1).Value = cr.Chain.Name;
+                    wn.Cell(rn, 2).Value = m.Tag.File;
+                    wn.Cell(rn, 3).Value = m.Tag.Name;
+                    if (m.Tag.Price is decimal p) wn.Cell(rn, 4).Value = (double)p;
+                    wn.Cell(rn, 5).Value = m.Reason;
+                    rn++;
+                }
+            }
+        }
+        SetWidths(wm, 18, 22, 50, 50, 10, 14, 12);
+        SetWidths(wn, 18, 22, 50, 10, 60);
+        return $"Лист2: записано {ok + chk} (проверить: {chk}), не найдено: {nf}.";
+    }
+}
