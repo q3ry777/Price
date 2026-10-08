@@ -32,6 +32,8 @@ static class Dict
 
     static IEnumerable<string> Keys(string chain, Row r)
     {
+        // штрихкод одинаков во всех сетях — общий ключ
+        if (Ean.Valid(r.Ean)) yield return $"ean|{r.Ean}";
         var code = Regex.Replace(r.Code ?? "", @"\D", "");
         if (code.Length >= 4) yield return $"{chain}|код|{code}";
         var k = Matcher.Key(r.Name);

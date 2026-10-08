@@ -170,7 +170,9 @@ static class Matcher
         {
             // 1) точное совпадение по коду из колонки кода/штрихкода в Лист2
             var code = Regex.Replace(t.Code ?? "", @"\D", "");
-            if (t.Price != null && codeIndex != null && code.Length >= 4 && codeIndex.TryGetValue(code, out var cRow))
+            int cRow = 0;
+            if (t.Price != null && codeIndex != null &&
+                ((Ean.Valid(t.Ean) && codeIndex.TryGetValue(t.Ean, out cRow)) || (code.Length >= 4 && codeIndex.TryGetValue(code, out cRow))))
             {
                 var hit = list.First(x => x.Row == cRow);
                 res.Add(new(t, hit.Row, hit.Name, 1, "OK", "", "код")); continue;

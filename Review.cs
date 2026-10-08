@@ -9,6 +9,7 @@ sealed class Item
     public string? UserChoice;        // товар Лист2; "" — не записывать; null — решения нет (оставить автомат)
     public decimal? UserPrice;
     public bool Remember = true;
+    public bool Anomaly;              // цена в разы отличается от прошлой или от других сетей
 
     public decimal? Price => UserPrice ?? Tag.Price;
 

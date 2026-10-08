@@ -5,7 +5,8 @@ using ZXing;
 using ZXing.Common;
 
 // Квадрат найденного QR / DataMatrix в координатах исходного фото (с учётом поворота по EXIF).
-sealed record QrBox(double Left, double Top, double Right, double Bottom)
+// Найденный код: QR/DataMatrix (Linear = false) или штрихкод EAN (Linear = true, Text — цифры).
+sealed record QrBox(double Left, double Top, double Right, double Bottom, string Text = "", bool Linear = false)
 {
     public double Cx => (Left + Right) / 2;
     public double Cy => (Top + Bottom) / 2;
@@ -50,7 +51,7 @@ static class Qr
                 Options = new DecodingOptions
                 {
                     TryHarder = true,
-                    PossibleFormats = new List<BarcodeFormat> { BarcodeFormat.QR_CODE, BarcodeFormat.DATA_MATRIX }
+                    PossibleFormats = new List<BarcodeFormat> { BarcodeFormat.QR_CODE, BarcodeFormat.DATA_MATRIX, BarcodeFormat.EAN_13, BarcodeFormat.EAN_8 }
                 }
             };
             var found = reader.DecodeMultiple(source);
@@ -59,8 +60,9 @@ static class Qr
             {
                 var pts = r.ResultPoints?.Where(p => p != null).ToList();
                 if (pts == null || pts.Count == 0) continue;
+                bool linear = r.BarcodeFormat is BarcodeFormat.EAN_13 or BarcodeFormat.EAN_8;
                 res.Add(new QrBox(pts.Min(p => p.X) / k, pts.Min(p => p.Y) / k,
-                                  pts.Max(p => p.X) / k, pts.Max(p => p.Y) / k));
+                                  pts.Max(p => p.X) / k, pts.Max(p => p.Y) / k, r.Text ?? "", linear));
             }
         }
         catch { }

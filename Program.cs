@@ -22,7 +22,7 @@ static class Program
 record Bx(double L, double T, double R, double B);
 // Assort — ценник «в ассортименте»; Card — на фото есть цена по карте (отправляется на проверку).
 record Row(string File, string Name, decimal? Price, string Code, Bx? Box = null, string? FullPath = null, double AnchorH = 0,
-           bool Assort = false, bool Card = false);
+           bool Assort = false, bool Card = false, string Ean = "");
 record Chain(string Name, int Col);
 record ChainRows(Chain Chain, List<Row> Rows);
 
@@ -43,6 +43,8 @@ class MainForm : Form
     readonly CheckBox chkAutoUpd = new() { Text = "Проверять обновления при запуске", AutoSize = true, Checked = true };
     readonly CheckBox chkAutostart = new() { Text = "Запускать вместе с Windows", AutoSize = true };
     readonly CheckBox chkReview = new() { Text = "Проверять сомнительные перед сохранением", AutoSize = true, Checked = true };
+    readonly CheckBox chkTodo = new() { Text = "Лист «Доснять» (товары без цены)", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
+    readonly ComboBox cbMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
     readonly TextBox tbToken = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true,
         PlaceholderText = "Токен GitHub (нужен, только если репозиторий приватный)" };
     readonly Button btnUpd = new() { Text = "Обновления", Dock = DockStyle.Fill };
@@ -53,27 +55,35 @@ class MainForm : Form
     public MainForm()
     {
         Text = $"Ценники → Excel  v{Updater.Current.ToString(3)}";
-        Size = new Size(860, 380);
+        Size = new Size(900, 420);
         StartPosition = FormStartPosition.CenterScreen;
 
         var dateRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         dateRow.Controls.Add(chkDate); dateRow.Controls.Add(dtp);
 
-        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 9, Padding = new Padding(10) };
+        cbMode.Items.AddRange(new object[] { "Обычное распознавание", "Точный режим — только для проблемных фото", "Точный режим — для всех фото (медленно)" });
+        cbMode.SelectedIndex = 1;
+        var modeRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        modeRow.Controls.Add(new Label { Text = "Распознавание:", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
+        modeRow.Controls.Add(cbMode);
+        modeRow.Controls.Add(chkTodo);
+
+        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 10, Padding = new Padding(10) };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
-        foreach (var h in new[] { 34, 34, 34, 34, 30, 34, 40, 24, 28 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        foreach (var h in new[] { 34, 34, 34, 34, 34, 30, 34, 40, 24, 28 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         t.Controls.Add(tbTpl, 0, 0); t.Controls.Add(btnTpl, 1, 0);
         t.Controls.Add(tbIn, 0, 1); t.Controls.Add(btnIn, 1, 1);
         t.Controls.Add(tbOut, 0, 2); t.Controls.Add(btnOut, 1, 2);
         t.Controls.Add(dateRow, 0, 3); t.SetColumnSpan(dateRow, 2);
+        t.Controls.Add(modeRow, 0, 4); t.SetColumnSpan(modeRow, 2);
         var optRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         optRow.Controls.Add(chkReview); optRow.Controls.Add(chkAutoUpd); optRow.Controls.Add(chkAutostart);
-        t.Controls.Add(optRow, 0, 4); t.SetColumnSpan(optRow, 2);
-        t.Controls.Add(tbToken, 0, 5); t.Controls.Add(btnUpd, 1, 5);
-        t.Controls.Add(btnStart, 0, 6); t.SetColumnSpan(btnStart, 2);
-        t.Controls.Add(pb, 0, 7); t.SetColumnSpan(pb, 2);
-        t.Controls.Add(lbl, 0, 8); t.SetColumnSpan(lbl, 2);
+        t.Controls.Add(optRow, 0, 5); t.SetColumnSpan(optRow, 2);
+        t.Controls.Add(tbToken, 0, 6); t.Controls.Add(btnUpd, 1, 6);
+        t.Controls.Add(btnStart, 0, 7); t.SetColumnSpan(btnStart, 2);
+        t.Controls.Add(pb, 0, 8); t.SetColumnSpan(pb, 2);
+        t.Controls.Add(lbl, 0, 9); t.SetColumnSpan(lbl, 2);
         Controls.Add(t);
 
         btnTpl.Click += (_, _) =>
@@ -176,6 +186,8 @@ class MainForm : Form
         tbOut.Text = saved.GetValueOrDefault("out", "");
         chkAutoUpd.Checked = saved.GetValueOrDefault("autoUpdate", "1") == "1";
         chkReview.Checked = saved.GetValueOrDefault("review", "1") == "1";
+        chkTodo.Checked = saved.GetValueOrDefault("todo", "1") == "1";
+        cbMode.SelectedIndex = int.TryParse(saved.GetValueOrDefault("mode", "1"), out var md) && md is >= 0 and <= 2 ? md : 1;
         tbToken.Text = saved.GetValueOrDefault("token", "");
         chkDate.Checked = saved.GetValueOrDefault("useDate", "") == "1";
         dtp.Value = DateTime.TryParseExact(saved.GetValueOrDefault("date", ""), "yyyy-MM-dd",
@@ -190,6 +202,8 @@ class MainForm : Form
         saved["out"] = tbOut.Text.Trim();
         saved["autoUpdate"] = chkAutoUpd.Checked ? "1" : "0";
         saved["review"] = chkReview.Checked ? "1" : "0";
+        saved["todo"] = chkTodo.Checked ? "1" : "0";
+        saved["mode"] = cbMode.SelectedIndex.ToString();
         saved["token"] = tbToken.Text.Trim();
         saved["useDate"] = chkDate.Checked ? "1" : "0";
         saved["date"] = dtp.Value.ToString("yyyy-MM-dd");
@@ -233,7 +247,7 @@ class MainForm : Form
     }
 
     // Список товаров Лист2 и (если есть колонка «Код»/«Штрихкод»/«EAN») индекс код -> строка.
-    static (List<(int Row, string Name)> List, Dictionary<string, int>? Codes) ReadList(XLWorkbook wb)
+    static (List<(int Row, string Name)> List, Dictionary<string, int>? Codes, int CodeCol) ReadList(XLWorkbook wb)
     {
         var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
                   ?? throw new Exception("В файле нет листа «Лист2».");
@@ -246,15 +260,71 @@ class MainForm : Form
         }
         int lastCol = ws2.Row(1).LastCellUsed()?.Address.ColumnNumber ?? 1;
         Dictionary<string, int>? codes = null;
+        int codeCol = 0;
         for (int c = 2; c <= lastCol; c++)
         {
             if (!IsCodeHeader(ws2.Cell(1, c).GetString())) continue;
+            if (codeCol == 0) codeCol = c;
             codes ??= new Dictionary<string, int>();
             foreach (var (row, _) in list)
                 foreach (var code in Regex.Split(ws2.Cell(row, c).GetString(), @"[^\d]+").Where(x => x.Length >= 4))
                     codes.TryAdd(code, row);
         }
-        return (list, codes);
+        return (list, codes, codeCol);
+    }
+
+    // Цены, уже стоящие в Лист2 (в столбцах сетей) — для сравнения с другими сетями.
+    static Dictionary<(int Col, int Row), double> ReadExisting(XLWorkbook wb, List<Chain> chains, List<(int Row, string Name)> list)
+    {
+        var ws2 = wb.Worksheets.First(w => w.Name == "Лист2");
+        var res = new Dictionary<(int, int), double>();
+        foreach (var c in chains)
+            foreach (var (row, _) in list)
+            {
+                var cell = ws2.Cell(row, c.Col);
+                if (cell.DataType == XLDataType.Number && cell.GetDouble() > 0) res[(c.Col, row)] = cell.GetDouble();
+            }
+        return res;
+    }
+
+    static double Median(List<double> v)
+    {
+        var s = v.OrderBy(x => x).ToList();
+        return s.Count % 2 == 1 ? s[s.Count / 2] : (s[s.Count / 2 - 1] + s[s.Count / 2]) / 2;
+    }
+
+    // Аномалия цены: в 2+ раза от прошлой записанной или в 2,5+ раза от других сетей — на проверку.
+    static void CheckAnomalies(List<Item> items, Dictionary<(int Col, int Row), double> existing)
+    {
+        foreach (var it in items.Where(i => i.M.Status is "OK" or "Проверить" && i.M.ListRow > 0 && i.Price != null && i.Chain.Col > 0))
+        {
+            decimal p = it.Price!.Value;
+            string? why = null;
+            var prev = History.Get(it.Chain.Name, it.M.ListName);
+            if (prev != null && prev.Price > 0)
+            {
+                double r = (double)(p / prev.Price);
+                if (r > 2 || r < 0.5) why = $"цена {p:0.00} сильно отличается от прошлой {prev.Price:0.00} ({prev.Date})";
+            }
+            if (why == null)
+            {
+                var others = existing.Where(kv => kv.Key.Row == it.M.ListRow && kv.Key.Col != it.Chain.Col).Select(kv => kv.Value)
+                    .Concat(items.Where(x => x != it && x.M.ListRow == it.M.ListRow && x.Chain.Col != it.Chain.Col
+                                             && x.M.Status is "OK" or "Проверить" && x.Price != null)
+                                 .Select(x => (double)x.Price!.Value))
+                    .Where(v => v > 0).ToList();
+                if (others.Count > 0)
+                {
+                    double med = Median(others), r = (double)p / med;
+                    if (r > 2.5 || r < 0.4) why = $"цена {p:0.00} сильно отличается от других сетей (≈{med:0.00})";
+                }
+            }
+            if (why != null)
+            {
+                it.M = it.M with { Status = "Проверить", Reason = why };
+                it.Anomaly = true;
+            }
+        }
     }
 
     // ---------- дата фото ----------
@@ -332,6 +402,7 @@ class MainForm : Form
                 return;
             }
 
+            Ocr.Mode = (OcrMode)Math.Max(0, cbMode.SelectedIndex);
             pb.Maximum = jobs.list.Count; pb.Value = 0;
             var results = new List<TagRow>[jobs.list.Count];
             int done = 0;
@@ -361,6 +432,9 @@ class MainForm : Form
                 List<ChainRows> perChain = null!;
                 List<(int Row, string Name)> list = null!;
                 List<Item> items = null!;
+                List<Chain> chainsAll = null!;
+                int codeCol = 0;
+                bool todo = chkTodo.Checked;
                 await Task.Run(() =>
                 {
                     wb = OpenShared(tpl);
@@ -371,9 +445,12 @@ class MainForm : Form
                         .Where(cr => cr.Rows.Count > 0).ToList();
                     var unknown = all.Where(t => !chains.Any(c => Belongs(t, c))).Select(t => t.Row).ToList();
                     if (unknown.Count > 0) perChain.Add(new ChainRows(new Chain("Сеть не определена", 0), unknown));
-                    var (l, codes) = ReadList(wb);
+                    var (l, codes, cc) = ReadList(wb);
                     list = l;
+                    codeCol = cc;
+                    chainsAll = chains;
                     items = MatchAll(perChain, list, codes);
+                    CheckAnomalies(items, ReadExisting(wb, chains, list));
                 });
 
                 var toReview = items.Where(NeedsReview).ToList();
@@ -390,9 +467,10 @@ class MainForm : Form
                 await Task.Run(() =>
                 {
                     WriteRaw(wb!, perChain);
-                    summary = WriteResults(wb!, items);
+                    summary = WriteResults(wb!, items, codeCol, todo ? chainsAll : null, list);
                     wb!.SaveAs(tbOut.Text.Trim());
                 });
+                History.Save();
             }
             finally { wb?.Dispose(); }
             lbl.Text = $"Готово: фото {jobs.list.Count}, пропущено старых: {jobs.skipped}. {summary}";
@@ -459,7 +537,8 @@ class MainForm : Form
 
     // В окно проверки: всё, что не найдено уверенно, если есть цена и известна сеть (кроме «не записывать» из справочника).
     static bool NeedsReview(Item it) =>
-        it.Chain.Col > 0 && it.Tag.Price != null && it.M.Status is not ("OK" or "Ассортимент") && it.M.Source != "справочник";
+        it.Chain.Col > 0 && it.Tag.Price != null && it.M.Status is not ("OK" or "Ассортимент")
+        && (it.M.Source is not ("справочник" or "код") || it.Anomaly);
 
     static void ApplyDecisions(List<Item> items, List<(int Row, string Name)> list)
     {
@@ -491,7 +570,7 @@ class MainForm : Form
         }
     }
 
-    static string WriteResults(XLWorkbook wb, List<Item> items)
+    static string WriteResults(XLWorkbook wb, List<Item> items, int codeCol, List<Chain>? todoChains, List<(int Row, string Name)> list)
     {
         var ws2 = wb.Worksheets.First(w => w.Name == "Лист2");
         var wm = wb.AddWorksheet(Unique(wb, "Сопоставление"));
@@ -519,6 +598,11 @@ class MainForm : Form
                 wm.Cell(rm, 8).Value = m.Source;
                 if (review) wm.Row(rm).Style.Fill.BackgroundColor = XLColor.Yellow;
                 written[(it.Chain.Col, m.ListRow)] = it.Price.Value;
+                History.Set(it.Chain.Name, m.ListName, it.Price.Value);
+                // штрихкод товара — в колонку кода Лист2 (если она есть и ячейка пустая), только для уверенных совпадений
+                if (codeCol > 0 && Ean.Valid(it.Tag.Ean) && (m.Source is "вы" or "справочник" or "код" || (m.Status == "OK" && m.Score >= 0.9))
+                    && ws2.Cell(m.ListRow, codeCol).IsEmpty())
+                    ws2.Cell(m.ListRow, codeCol).SetValue(it.Tag.Ean);
                 rm++;
             }
             else
@@ -557,6 +641,7 @@ class MainForm : Form
                 cell.Value = (double)it.Price!.Value;
                 cell.Style.Fill.BackgroundColor = assortColor;
                 written[(it.Chain.Col, row)] = it.Price.Value;
+                History.Set(it.Chain.Name, name, it.Price.Value);
                 wm.Cell(rm, 1).Value = it.Chain.Name;
                 wm.Cell(rm, 2).Value = it.Tag.File;
                 wm.Cell(rm, 3).Value = it.Tag.Name + " (в ассортименте)";
@@ -579,6 +664,27 @@ class MainForm : Form
 
         SetWidths(wm, 18, 22, 50, 50, 10, 14, 12, 12);
         SetWidths(wn, 18, 22, 50, 10, 60);
-        return $"Лист2: записано {ok + chk} (проверить: {chk}), в ассортименте: {asr}, не найдено: {nf}. В справочнике: {Dict.Count}.";
+
+        // «Доснять»: товары Лист2, у которых по сети так и нет цены — чек-лист на следующий поход
+        int todoCount = 0;
+        if (todoChains != null)
+        {
+            var wt = wb.AddWorksheet(Unique(wb, "Доснять"));
+            Header(wt, "Сеть", "Товар без цены");
+            int rt = 2;
+            foreach (var c in todoChains)
+                foreach (var (row, name) in list.OrderBy(x => Matcher.Clean(x.Name)))
+                    if (ws2.Cell(row, c.Col).IsEmpty())
+                    {
+                        wt.Cell(rt, 1).Value = c.Name;
+                        wt.Cell(rt, 2).Value = Matcher.Clean(name);
+                        rt++; todoCount++;
+                    }
+            SetWidths(wt, 18, 70);
+            wt.SheetView.FreezeRows(1);
+            wt.RangeUsed()?.SetAutoFilter();
+        }
+        string todoTxt = todoChains != null ? $", доснять: {todoCount}" : "";
+        return $"Лист2: записано {ok + chk} (проверить: {chk}), в ассортименте: {asr}, не найдено: {nf}{todoTxt}. В справочнике: {Dict.Count}.";
     }
 }

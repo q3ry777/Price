@@ -16,7 +16,7 @@ sealed record W(string Text, double Left, double Top, double Right, double Botto
 
 record TagRow(string Key, Row Row);
 
-// Модель распознавания, загружаемая в память: нативный Paddle падает на путях с кириллицей
+// Модели загружаются в память: нативный Paddle падает на путях с кириллицей
 // (например ...\OneDrive\Документы\...), поэтому файлы читает .NET, а движку отдаются байты.
 sealed class MemoryRecModel : FileRecognizationModel
 {
@@ -36,88 +36,115 @@ sealed class MemoryRecModel : FileRecognizationModel
     }
 }
 
+sealed class MemoryDetModel : FileDetectionModel
+{
+    readonly byte[] program, parameters;
+
+    public MemoryDetModel(string dir) : base(dir, ModelVersion.V5)
+    {
+        program = File.ReadAllBytes(Path.Combine(dir, "inference.json"));
+        parameters = File.ReadAllBytes(Path.Combine(dir, "inference.pdiparams"));
+    }
+
+    public override PaddleConfig CreateConfig()
+    {
+        var c = PaddleConfig.FromMemoryModel(program, parameters);
+        c.NewExecutorEnabled = true;
+        return c;
+    }
+}
+
+enum OcrMode { Normal, AccurateForProblems, AccurateAll }
+
 // Распознавание текста: PaddleOCR (PP-OCRv5, модель для русского языка), полностью офлайн.
+// Обычный режим: лёгкий детектор строк (mobile), фото ужимается до 1600 px.
+// Точный режим: крупный детектор (server), фото до 2560 px, каждый ценник повторно распознаётся с увеличением.
 static class Ocr
 {
-    // Модель распознавания для русского (официальная PP-OCRv5 eslav): кладётся в сборку в models\eslav_rec;
-    // если её нет (запуск из исходников) — скачивается один раз в %APPDATA%\PriceTagOcr\models.
-    const string RecUrl = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/eslav_PP-OCRv5_mobile_rec_infer.tar";
-    static readonly string[] RecFiles = { "inference.json", "inference.pdiparams", "inference.yml" };
+    public static OcrMode Mode = OcrMode.Normal;
 
-    static bool ModelReady(string dir) => RecFiles.All(f => File.Exists(Path.Combine(dir, f)));
+    const string Base = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/";
+    static readonly string[] ModelFiles = { "inference.json", "inference.pdiparams", "inference.yml" };
 
-    static string RecModelDir()
+    static bool ModelReady(string dir) => ModelFiles.All(f => File.Exists(Path.Combine(dir, f)));
+
+    // Модель лежит в сборке (models\<name>); если её нет (запуск из исходников) — скачивается один раз в %APPDATA%.
+    static string ModelDir(string name, string tar)
     {
-        string bundled = Path.Combine(AppContext.BaseDirectory, "models", "eslav_rec");
+        string bundled = Path.Combine(AppContext.BaseDirectory, "models", name);
         if (ModelReady(bundled)) return bundled;
         string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                                    "PriceTagOcr", "models", "eslav_rec");
+                                    "PriceTagOcr", "models", name);
         if (ModelReady(cache)) return cache;
         try
         {
             Directory.CreateDirectory(cache);
-            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-            using var stream = http.GetStreamAsync(RecUrl).GetAwaiter().GetResult();
-            using var tar = new System.Formats.Tar.TarReader(stream);
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+            using var stream = http.GetStreamAsync(Base + tar).GetAwaiter().GetResult();
+            using var reader = new System.Formats.Tar.TarReader(stream);
             System.Formats.Tar.TarEntry? e;
-            while ((e = tar.GetNextEntry()) != null)
+            while ((e = reader.GetNextEntry()) != null)
             {
-                var name = Path.GetFileName(e.Name);
-                if (e.DataStream != null && RecFiles.Contains(name))
-                    e.ExtractToFile(Path.Combine(cache, name), true);
+                var fn = Path.GetFileName(e.Name);
+                if (e.DataStream != null && ModelFiles.Contains(fn))
+                    e.ExtractToFile(Path.Combine(cache, fn), true);
             }
         }
         catch (Exception ex)
         {
-            throw new Exception("Не удалось скачать модель распознавания: " + ex.Message +
-                                ". Скачайте готовую сборку со страницы Releases — модель там уже есть.");
+            throw new Exception($"Не удалось скачать модель {name}: {ex.Message}. Скачайте готовую сборку со страницы Releases — модели там уже есть.");
         }
-        if (!ModelReady(cache)) throw new Exception("Модель распознавания скачана не полностью.");
+        if (!ModelReady(cache)) throw new Exception($"Модель {name} скачана не полностью.");
         return cache;
     }
 
-    // Движок тяжёлый: держим несколько экземпляров и раздаём им фото по очереди.
-    // Детектор текста — встроенный (PP-OCRv5), распознавание — русская модель; классификатор поворота не нужен.
-    // Сначала ускоренный режим MKLDNN; если он падает на этом процессоре — обычный режим CPU.
-    static readonly Lazy<FullOcrModel> Model = new(() =>
-        new FullOcrModel(LocalDetectionModel.ChineseV5, new MemoryRecModel(RecModelDir())));
+    static readonly Lazy<MemoryRecModel> Rec = new(() => new MemoryRecModel(ModelDir("eslav_rec", "eslav_PP-OCRv5_mobile_rec_infer.tar")));
+    static readonly Lazy<FullOcrModel> NormalModel = new(() => new FullOcrModel(LocalDetectionModel.ChineseV5, Rec.Value));
+    static readonly Lazy<FullOcrModel> AccurateModel = new(() =>
+        new FullOcrModel(new MemoryDetModel(ModelDir("server_det", "PP-OCRv5_server_det_infer.tar")), Rec.Value));
 
-    static QueuedPaddleOcrAll Create(Action<PaddleConfig> device) =>
-        new(() => new PaddleOcrAll(Model.Value, device)
+    // Движок тяжёлый: держим несколько экземпляров и раздаём им фото по очереди.
+    // Сначала ускоренный режим MKLDNN; если он падает на этом процессоре — обычный режим CPU.
+    static QueuedPaddleOcrAll Create(Action<PaddleConfig> device, bool accurate) =>
+        new(() => new PaddleOcrAll(accurate ? AccurateModel.Value : NormalModel.Value, device)
         {
             AllowRotateDetection = true,
             Enable180Classification = false,
-            Detector = { MaxSize = 1600 } // мелкий текст ценника на большом фото: не ужимать сильно
-        }, consumerCount: Math.Clamp(Environment.ProcessorCount / 4, 1, 3));
+            Detector = { MaxSize = accurate ? 2560 : 1600 }
+        }, consumerCount: accurate ? Math.Clamp(Environment.ProcessorCount / 6, 1, 2) : Math.Clamp(Environment.ProcessorCount / 4, 1, 3));
 
     static readonly object Gate = new();
-    static QueuedPaddleOcrAll? engine;
+    static readonly QueuedPaddleOcrAll?[] engines = new QueuedPaddleOcrAll?[2];
     static bool fallback;
 
-    static QueuedPaddleOcrAll Engine
+    static QueuedPaddleOcrAll Engine(bool accurate)
     {
-        get
+        lock (Gate)
         {
-            lock (Gate) return engine ??= Create(PaddleDevice.Mkldnn());
+            int i = accurate ? 1 : 0;
+            return engines[i] ??= Create(fallback ? PaddleDevice.Blas() : PaddleDevice.Mkldnn(), accurate);
         }
     }
 
-    static async Task<PaddleOcrResult> RunOcr(Mat src)
+    static async Task<PaddleOcrResult> RunOcr(Mat src, bool accurate)
     {
         for (int attempt = 0; ; attempt++)
         {
-            var e = Engine;
+            var e = Engine(accurate);
             try { return await e.Run(src); }
             catch (Exception) when (attempt < 2)
             {
                 lock (Gate)
                 {
                     // первый сбой — переключаемся с MKLDNN на обычный режим CPU; дальше просто повторяем
-                    if (!fallback && ReferenceEquals(e, engine))
+                    if (!fallback)
                     {
                         fallback = true;
-                        engine = Create(PaddleDevice.Blas());
-                        try { e.Dispose(); } catch { }
+                        for (int i = 0; i < engines.Length; i++)
+                        {
+                            try { engines[i]?.Dispose(); } catch { }
+                            engines[i] = null;
+                        }
                     }
                 }
                 await Task.Delay(300);
@@ -131,12 +158,12 @@ static class Ocr
     {
         using var src = Cv2.ImDecode(File.ReadAllBytes(path), ImreadModes.Color);
         if (src.Empty()) throw new Exception("Не удалось открыть изображение");
-        return await ReadWords(src);
+        return await ReadWords(src, false);
     }
 
-    public static async Task<List<W>> ReadWords(Mat src)
+    public static async Task<List<W>> ReadWords(Mat src, bool accurate)
     {
-        var res = await RunOcr(src);
+        var res = await RunOcr(src, accurate);
         var words = new List<W>();
         foreach (var r in res.Regions)
         {
@@ -158,26 +185,78 @@ static class Ocr
         return words;
     }
 
+    // Проблемное фото: ценник не найден, нет цены или названия, сеть не определена.
+    static bool IsProblem(string key, List<Row> rows) =>
+        key.Length == 0 || rows.Count == 0 ||
+        rows.Any(r => r.Price == null || string.IsNullOrWhiteSpace(r.Name) || r.Name == "НЕ НАЙДЕНО");
+
+    static int Quality(List<Row> rows) =>
+        rows.Sum(r => (r.Price != null ? 2 : 0) + (!string.IsNullOrWhiteSpace(r.Name) && r.Name != "НЕ НАЙДЕНО" ? 2 : 0)
+                      + Math.Min(r.Name.Length, 40) / 20);
+
+    async static Task<(string Key, List<Row> Rows)> Pass(Mat src, string path, string file, List<QrBox> codes, bool accurate)
+    {
+        var words = await ReadWords(src, accurate);
+        var (key, rows) = Parsers.Auto(words, codes, file);
+        if (key == "agrotek") rows = await RefineTags(src, rows, file, accurate);
+        return (key, rows);
+    }
+
     public static async Task<List<TagRow>> Recognize(string path)
     {
         using var src = Cv2.ImDecode(File.ReadAllBytes(path), ImreadModes.Color);
         if (src.Empty()) throw new Exception("Не удалось открыть изображение");
-        var words = await ReadWords(src);
-        var qrs = await Task.Run(() => Qr.Find(path));
         var file = Path.GetFileName(path);
-        var (key, rows) = Parsers.Auto(words, qrs, file);
-        if (key == "agrotek") rows = await RefineSmallTags(src, rows, file);
+        var codes = await Task.Run(() => Qr.Find(path));
+
+        var (key, rows) = Mode == OcrMode.AccurateAll
+            ? await Pass(src, path, file, codes, true)
+            : await Pass(src, path, file, codes, false);
+        if (Mode == OcrMode.AccurateForProblems && IsProblem(key, rows))
+        {
+            try
+            {
+                var acc = await Pass(src, path, file, codes, true);
+                if (Quality(acc.Rows) > Quality(rows) || (key.Length == 0 && acc.Key.Length > 0)) (key, rows) = acc;
+            }
+            catch { /* точный проход не удался — остаётся обычный результат */ }
+        }
+        rows = AttachEan(rows, codes);
         return rows.Select(r => new TagRow(key, r with { FullPath = path })).ToList();
     }
 
-    // Мелкий ценник (высота «Цена» меньше 40 px): вырезаем его, увеличиваем и распознаём заново.
-    static async Task<List<Row>> RefineSmallTags(Mat src, List<Row> rows, string file)
+    // Штрихкод EAN к ценнику: прочитанный с картинки (ZXing) внутри рамки ценника,
+    // иначе 13 цифр из текста ценника с верной контрольной цифрой. Нет штрихкода — ничего не меняется.
+    static List<Row> AttachEan(List<Row> rows, List<QrBox> codes)
+    {
+        var lin = codes.Where(c => c.Linear && Ean.Valid(c.Text)).ToList();
+        return rows.Select(r =>
+        {
+            string ean = "";
+            if (r.Box != null && lin.Count > 0)
+            {
+                double w = r.Box.R - r.Box.L, h = r.Box.B - r.Box.T;
+                var hit = lin.Where(c => c.Cx > r.Box.L - w * 0.3 && c.Cx < r.Box.R + w * 0.3
+                                         && c.Cy > r.Box.T - h * 0.3 && c.Cy < r.Box.B + h * 0.6)
+                             .OrderBy(c => Math.Abs(c.Cx - (r.Box.L + r.Box.R) / 2) + Math.Abs(c.Cy - (r.Box.T + r.Box.B) / 2))
+                             .FirstOrDefault();
+                if (hit != null) ean = hit.Text;
+            }
+            if (ean.Length == 0 && Ean.Valid(r.Code)) ean = r.Code;
+            return ean.Length > 0 ? r with { Ean = ean } : r;
+        }).ToList();
+    }
+
+    // Ценник вырезается, увеличивается и распознаётся заново.
+    // Обычный режим — только мелкие (высота «Цена» < 40 px); точный режим — все.
+    static async Task<List<Row>> RefineTags(Mat src, List<Row> rows, string file, bool accurate)
     {
         var res = new List<Row>();
         foreach (var r in rows)
         {
-            if (r.Box == null || r.AnchorH <= 0 || r.AnchorH >= 40) { res.Add(r); continue; }
-            double H = r.AnchorH, k = Math.Min(3.0, 56.0 / H);
+            if (r.Box == null || r.AnchorH <= 0 || (!accurate && r.AnchorH >= 40)) { res.Add(r); continue; }
+            double H = r.AnchorH, k = Math.Clamp(56.0 / H, 1.0, 3.0);
+            if (accurate) k = Math.Max(k, 1.5);
             int x0 = (int)Math.Max(0, r.Box.L - H * 0.6), y0 = (int)Math.Max(0, r.Box.T - H * 1.2);
             int x1 = (int)Math.Min(src.Width, r.Box.R + H * 0.6), y1 = (int)Math.Min(src.Height, r.Box.B + H * 0.6);
             if (x1 - x0 < 20 || y1 - y0 < 20) { res.Add(r); continue; }
@@ -185,19 +264,37 @@ static class Ocr
             {
                 using var roi = new Mat(src, new Rect(x0, y0, x1 - x0, y1 - y0));
                 using var big = roi.Resize(new OpenCvSharp.Size(0, 0), k, k, InterpolationFlags.Cubic);
-                var cw = await ReadWords(big);
+                var cw = await ReadWords(big, accurate);
                 var cr = Parsers.Agrotek(cw, file);
                 // из вырезки берём ценник, чья «Цена» там же, где у исходного
                 double ex = (r.Box.L - x0) * k, ey = (r.Box.B - y0) * k;
                 var best = cr.Where(c => c.Box != null)
                              .OrderBy(c => Math.Pow(c.Box!.L - ex, 2) + Math.Pow(c.Box.B - ey, 2)).FirstOrDefault();
                 if (best != null && best.Name.Length >= r.Name.Length * 0.7)
-                    res.Add(r with { Name = best.Name, Price = r.Price ?? best.Price, Code = best.Code.Length > 0 ? best.Code : r.Code });
+                    res.Add(r with { Name = best.Name, Price = r.Price ?? best.Price, Code = best.Code.Length > 0 ? best.Code : r.Code,
+                                     Assort = r.Assort || best.Assort });
                 else res.Add(r);
             }
             catch { res.Add(r); }
         }
         return res;
+    }
+}
+
+static class Ean
+{
+    // Контрольная цифра EAN-13 / EAN-8.
+    public static bool Valid(string? s)
+    {
+        if (string.IsNullOrEmpty(s) || (s.Length != 13 && s.Length != 8) || !s.All(char.IsDigit)) return false;
+        int sum = 0;
+        for (int i = 0; i < s.Length - 1; i++)
+        {
+            int d = s[i] - '0';
+            bool x3 = s.Length == 13 ? i % 2 == 1 : i % 2 == 0;
+            sum += x3 ? d * 3 : d;
+        }
+        return (10 - sum % 10) % 10 == s[^1] - '0';
     }
 }
 
@@ -380,9 +477,9 @@ static class Parsers
 
     public static bool IsAssort(string s) => AssortRx.IsMatch(s ?? "");
 
-    public static (string Key, List<Row> Rows) Auto(List<W> words, List<QrBox> qrs, string file)
+    public static (string Key, List<Row> Rows) Auto(List<W> words, List<QrBox> codes, string file)
     {
-        var (key, rows) = AutoCore(words, qrs, file);
+        var (key, rows) = AutoCore(words, codes.Where(c => !c.Linear).ToList(), file);
         bool card = words.Any(x => CardRx.IsMatch(x.Text)) || Regex.IsMatch(JoinLines(words), @"по\s*карт[еоы]|без\s*карт[ыи]|\bкартой\b", RegexOptions.IgnoreCase);
         return (key, rows.Select(r => r with { Assort = r.Assort || IsAssort(r.Name), Card = card }).ToList());
     }
