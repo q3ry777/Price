@@ -41,6 +41,13 @@ static class Txt
             if (w.StartsWith('3')) w = "З" + w[1..];
             if (w.StartsWith('6')) w = "б" + w[1..];
         }
+        else if (hasLat && !hasCyr && w.Count(char.IsLetter) >= 3
+                 && w.Where(char.IsLetter).All(L2C.ContainsKey) && w.Any(c => "Hnrumyb".Contains(c)))
+        {
+            // «AHaHac», «MHKC», «Manro» — русское слово, целиком прочитанное латиницей
+            // (буквы H/n/r/u/m/y/b в русском тексте — это н/п/г/и/т/у/ь; «COCA», «TOCT» не трогаем)
+            w = new string(w.Select(c => L2C.TryGetValue(c, out var r) ? r : c).ToArray());
+        }
 
         var m = Qty.Match(w);
         if (m.Success && char.IsDigit(m.Groups[1].Value[0]))

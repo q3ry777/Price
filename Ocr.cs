@@ -185,14 +185,24 @@ static class Ocr
         return words;
     }
 
-    // Проблемное фото: ценник не найден, нет цены или названия, сеть не определена.
+    // «Мусорное» название: слишком длинное (слились соседние ценники), склейка «Ед.:», кусок шапки.
+    static bool Garbled(string n) =>
+        n.Length > 60 || Regex.IsMatch(n, @"Ед\.?:|аркет|ротек\s*М|""|СВООО", RegexOptions.IgnoreCase);
+
+    // Проблемное фото: ценник не найден, нет цены или названия, сеть не определена, мусорные названия.
     static bool IsProblem(string key, List<Row> rows) =>
         key.Length == 0 || rows.Count == 0 ||
-        rows.Any(r => r.Price == null || string.IsNullOrWhiteSpace(r.Name) || r.Name == "НЕ НАЙДЕНО");
+        rows.Any(r => r.Price == null || string.IsNullOrWhiteSpace(r.Name) || r.Name == "НЕ НАЙДЕНО" || Garbled(r.Name));
 
+    // Качество результата прохода: полный ценник +3, только цена +1, лишний частичный −1, мусор в названии −1.
     static int Quality(List<Row> rows) =>
-        rows.Sum(r => (r.Price != null ? 2 : 0) + (!string.IsNullOrWhiteSpace(r.Name) && r.Name != "НЕ НАЙДЕНО" ? 2 : 0)
-                      + Math.Min(r.Name.Length, 40) / 20);
+        rows.Sum(r =>
+        {
+            bool name = !string.IsNullOrWhiteSpace(r.Name) && r.Name != "НЕ НАЙДЕНО";
+            int q = r.Price != null && name ? 3 : r.Price != null ? 1 : -1;
+            if (name && Garbled(r.Name)) q -= 1;
+            return q;
+        });
 
     async static Task<(string Key, List<Row> Rows)> Pass(Mat src, string path, string file, List<QrBox> codes, bool accurate)
     {
