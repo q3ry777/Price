@@ -20,7 +20,9 @@ static class Program
 
 // Рамка ценника на фото (в координатах изображения) — для повторного распознавания и окна проверки.
 record Bx(double L, double T, double R, double B);
-record Row(string File, string Name, decimal? Price, string Code, Bx? Box = null, string? FullPath = null, double AnchorH = 0);
+// Assort — ценник «в ассортименте»; Card — на фото есть цена по карте (отправляется на проверку).
+record Row(string File, string Name, decimal? Price, string Code, Bx? Box = null, string? FullPath = null, double AnchorH = 0,
+           bool Assort = false, bool Card = false);
 record Chain(string Name, int Col);
 record ChainRows(Chain Chain, List<Row> Rows);
 
@@ -457,7 +459,7 @@ class MainForm : Form
 
     // В окно проверки: всё, что не найдено уверенно, если есть цена и известна сеть (кроме «не записывать» из справочника).
     static bool NeedsReview(Item it) =>
-        it.Chain.Col > 0 && it.Tag.Price != null && it.M.Status != "OK" && it.M.Source != "справочник";
+        it.Chain.Col > 0 && it.Tag.Price != null && it.M.Status is not ("OK" or "Ассортимент") && it.M.Source != "справочник";
 
     static void ApplyDecisions(List<Item> items, List<(int Row, string Name)> list)
     {
@@ -476,7 +478,8 @@ class MainForm : Form
         }
 
         // Один товар на нескольких фото: одинаковая цена — пишем один раз; разные цены — в «Не найдено».
-        foreach (var g in items.Where(i => i.M.Status != "Не найдено").GroupBy(i => (i.Chain.Col, i.M.ListRow)).Where(g => g.Count() > 1).ToList())
+        foreach (var g in items.Where(i => i.M.Status is "OK" or "Проверить" && i.M.ListRow > 0)
+                               .GroupBy(i => (i.Chain.Col, i.M.ListRow)).Where(g => g.Count() > 1).ToList())
         {
             var arr = g.ToList();
             if (arr.Select(i => i.Price).Distinct().Count() == 1)
@@ -495,8 +498,9 @@ class MainForm : Form
         Header(wm, "Сеть", "Файл", "Ценник", "Товар в Лист2", "Цена", "Совпадение, %", "Статус", "Источник");
         var wn = wb.AddWorksheet(Unique(wb, "Не найдено"));
         Header(wn, "Сеть", "Файл", "Ценник", "Цена", "Причина");
-        int rm = 2, rn = 2, ok = 0, chk = 0, nf = 0;
-        foreach (var it in items)
+        int rm = 2, rn = 2, ok = 0, chk = 0, nf = 0, asr = 0;
+        var written = new Dictionary<(int Col, int Row), decimal>();
+        foreach (var it in items.Where(i => i.M.Status != "Ассортимент"))
         {
             var m = it.M;
             if (m.Status != "Не найдено" && it.Price != null && m.ListRow > 0)
@@ -514,6 +518,7 @@ class MainForm : Form
                 wm.Cell(rm, 7).Value = m.Status;
                 wm.Cell(rm, 8).Value = m.Source;
                 if (review) wm.Row(rm).Style.Fill.BackgroundColor = XLColor.Yellow;
+                written[(it.Chain.Col, m.ListRow)] = it.Price.Value;
                 rm++;
             }
             else
@@ -527,8 +532,53 @@ class MainForm : Form
                 rn++;
             }
         }
+        // «В ассортименте»: цена во все аналоги, у которых нет своего точного ценника. Голубая заливка.
+        var assortColor = XLColor.FromHtml("#BDD7EE");
+        foreach (var it in items.Where(i => i.M.Status == "Ассортимент" && i.Price != null && i.UserChoice != ""))
+        {
+            int added = 0;
+            foreach (var (row, name) in it.M.Targets ?? new())
+            {
+                // у товара есть свой точный ценник (даже если он ушёл в «Не найдено» из-за повторов) — не трогаем
+                if (items.Any(x => x.M.Status != "Ассортимент" && x.M.ListRow == row && x.Chain.Col == it.Chain.Col)) continue;
+                if (written.TryGetValue((it.Chain.Col, row), out var had))
+                {
+                    if (had != it.Price!.Value)
+                    {
+                        nf++;
+                        wn.Cell(rn, 1).Value = it.Chain.Name; wn.Cell(rn, 2).Value = it.Tag.File; wn.Cell(rn, 3).Value = it.Tag.Name;
+                        wn.Cell(rn, 4).Value = (double)it.Price!.Value;
+                        wn.Cell(rn, 5).Value = $"ассортимент: для «{Matcher.Clean(name)}» уже записана другая цена ({had:0.00}) с другого ценника «в ассортименте»";
+                        rn++;
+                    }
+                    continue; // у товара есть точный ценник или уже записан
+                }
+                var cell = ws2.Cell(row, it.Chain.Col);
+                cell.Value = (double)it.Price!.Value;
+                cell.Style.Fill.BackgroundColor = assortColor;
+                written[(it.Chain.Col, row)] = it.Price.Value;
+                wm.Cell(rm, 1).Value = it.Chain.Name;
+                wm.Cell(rm, 2).Value = it.Tag.File;
+                wm.Cell(rm, 3).Value = it.Tag.Name + " (в ассортименте)";
+                wm.Cell(rm, 4).Value = Matcher.Clean(name);
+                wm.Cell(rm, 5).Value = (double)it.Price.Value;
+                wm.Cell(rm, 7).Value = "Ассортимент";
+                wm.Cell(rm, 8).Value = "ассортимент";
+                wm.Row(rm).Style.Fill.BackgroundColor = assortColor;
+                rm++; asr++; added++;
+            }
+            if (added == 0 && (it.M.Targets?.Count ?? 0) > 0 && it.M.Targets!.All(tg => items.Any(x => x.M.Status != "Ассортимент" && x.M.ListRow == tg.Row && x.Chain.Col == it.Chain.Col)))
+            {
+                nf++;
+                wn.Cell(rn, 1).Value = it.Chain.Name; wn.Cell(rn, 2).Value = it.Tag.File; wn.Cell(rn, 3).Value = it.Tag.Name;
+                wn.Cell(rn, 4).Value = (double)it.Price!.Value;
+                wn.Cell(rn, 5).Value = "в ассортименте: у всех аналогов есть свои точные ценники";
+                rn++;
+            }
+        }
+
         SetWidths(wm, 18, 22, 50, 50, 10, 14, 12, 12);
         SetWidths(wn, 18, 22, 50, 10, 60);
-        return $"Лист2: записано {ok + chk} (проверить: {chk}), не найдено: {nf}. В справочнике: {Dict.Count}.";
+        return $"Лист2: записано {ok + chk} (проверить: {chk}), в ассортименте: {asr}, не найдено: {nf}. В справочнике: {Dict.Count}.";
     }
 }

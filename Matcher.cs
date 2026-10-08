@@ -2,8 +2,9 @@ using System.Text.RegularExpressions;
 
 // Source: «код» (колонка кода в Лист2), «справочник», «поиск» (нечёткое сопоставление), «вы» (окно проверки).
 // Cands — лучшие варианты из Лист2 для окна проверки.
+// Targets — для ценника «в ассортименте»: товары Лист2 того же бренда и объёма.
 record MatchResult(Row Tag, int ListRow, string ListName, double Score, string Status, string Reason,
-                   string Source = "поиск", List<string>? Cands = null);
+                   string Source = "поиск", List<string>? Cands = null, List<(int Row, string Name)>? Targets = null);
 
 static class Matcher
 {
@@ -122,6 +123,27 @@ static class Matcher
         return (s, close);
     }
 
+    // ---------- слои (бумага, салфетки, полотенца) ----------
+    static readonly Regex LayersRx = new(@"(\d)\s*(?:-?\s*х)?\s*-?\s*сл", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static int? Layers(string s)
+    {
+        var l = (s ?? "").ToLowerInvariant().Replace('ё', 'е');
+        var mm = LayersRx.Match(l);
+        if (mm.Success) return int.Parse(mm.Groups[1].Value);
+        if (l.Contains("однослойн")) return 1;
+        if (l.Contains("двухслойн") || l.Contains("двуслойн")) return 2;
+        if (l.Contains("трехслойн")) return 3;
+        if (l.Contains("четырехслойн")) return 4;
+        return null;
+    }
+
+    public static bool IsPaper(string s)
+    {
+        var l = (s ?? "").ToLowerInvariant();
+        return l.Contains("бумаг") || l.Contains("салфет") || l.Contains("полотен");
+    }
+
     public static string Clean(string s) => Regex.Replace(s ?? "", @"\s+", " ").Trim();
 
     // Ключ названия для справочника: нормализованные основы слов.
@@ -160,6 +182,18 @@ static class Matcher
             if (known != null && t.Price != null && byName.TryGetValue(Clean(known).ToUpperInvariant(), out var kn))
             { res.Add(new(t, kn.Row, kn.Name, 1, "OK", "", "справочник")); continue; }
 
+            // 3) «в ассортименте»: все товары Лист2 того же бренда и того же веса/объёма (г и мл считаются одинаково)
+            if (t.Assort && t.Price != null)
+            {
+                var targets = AssortTargets(t, items);
+                if (targets.Count > 0)
+                {
+                    res.Add(new(t, 0, "", 1, "Ассортимент", $"в ассортименте: {targets.Count} товаров", "ассортимент", null,
+                                targets.Select(x => (x.Row, x.Name)).ToList()));
+                    continue;
+                }
+            }
+
             if (t.Name == "НЕ НАЙДЕНО" || t.Name.StartsWith("ОШИБКА"))
             { res.Add(new(t, 0, "", 0, "Не найдено", "ценник на фото не распознан")); continue; }
             if (string.IsNullOrWhiteSpace(t.Name))
@@ -169,7 +203,12 @@ static class Matcher
 
             var n = Norm(t.Name);
             var ta = Toks(n); var qa = Qty(n);
+            int? tl = Layers(t.Name);
+            // бумага: число слоёв обязано совпасть
+            double LayerK(string itemName) =>
+                IsPaper(itemName) && tl != null && Layers(itemName) is int il && il != tl ? 0 : 1;
             var sc = items.Select(it => (it, r: Score(ta, it.Tok, qa, it.Q)))
+                          .Select(x => (x.it, r: (Score: x.r.Score * LayerK(x.it.Name), x.r.Close)))
                           .Select(x => (x.it, r: (Score: Math.Min(1.0, (x.r.Score + PctBonus(n, x.it.N)) * Extra(n, x.it.N)), x.r.Close)))
                           .OrderByDescending(x => x.r.Score).Take(8).ToList();
             var cands = sc.Where(x => x.r.Score > 0.2).Select(x => Clean(x.it.Name)).ToList();
@@ -185,8 +224,43 @@ static class Matcher
             else
             {
                 bool ok = best.r.Score >= 0.78 && !best.r.Close;
-                res.Add(new(t, best.it.Row, best.it.Name, best.r.Score, ok ? "OK" : "Проверить", "", "поиск", cands));
+                string reason = "";
+                if (IsPaper(best.it.Name) && (tl == null || Layers(best.it.Name) == null))
+                { ok = false; reason = "не указано число слоёв — проверьте"; }
+                res.Add(new(t, best.it.Row, best.it.Name, best.r.Score, ok ? "OK" : "Проверить", reason, "поиск", cands));
             }
+        }
+
+        // цена по карте на фото — не доверяем автоматике, отправляем на проверку
+        for (int i = 0; i < res.Count; i++)
+            if (res[i].Tag.Card && res[i].Status is "OK" or "Ассортимент")
+                res[i] = res[i] with { Status = "Проверить", Targets = null,
+                                       Reason = "на ценнике есть цена по карте — нужна цена без карты, проверьте" };
+        return res;
+    }
+
+    // Аналоги для ценника «в ассортименте»: тот же бренд (редкие слова ценника), тот же вес/объём, общее слово категории.
+    static List<(int Row, string Name)> AssortTargets(Row t,
+        List<(int Row, string Name, string N, string[] Tok, List<double> Q)> items)
+    {
+        var res = new List<(int Row, string Name)>();
+        var n = Norm(t.Name);
+        var ta = Toks(n).Distinct().ToArray();
+        var qa = Qty(n);
+        if (qa.Count == 0 || ta.Length == 0) return res;
+        var known = ta.Where(x => df.ContainsKey(x)).ToList();
+        if (known.Count == 0) return res;
+        var required = known.Where(x => df[x] <= 6).ToList();
+        if (required.Count == 0) required.Add(known.OrderBy(x => df[x]).First());
+        int? tl = Layers(t.Name);
+        foreach (var it in items)
+        {
+            if (it.Q.Count == 0) continue;
+            if (qa.SelectMany(x => it.Q.Select(y => Math.Abs(x - y) / Math.Max(x, y))).Min() > 0.02) continue;
+            if (!required.All(r => it.Tok.Any(b => Eq(r, b)))) continue;
+            if (ta.Count(a => it.Tok.Any(b => Eq(a, b))) < 2) continue;
+            if (IsPaper(it.Name) && (tl == null || Layers(it.Name) != tl)) continue;
+            res.Add((it.Row, it.Name));
         }
         return res;
     }

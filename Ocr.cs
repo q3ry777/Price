@@ -374,7 +374,20 @@ static class Parsers
     //  КБ       — QR слева ВНИЗУ, под ценой
     //  Бристоль — QR слева ВВЕРХУ, над ценой
     //  если QR не найден: название над ценой -> КБ, под ценой -> Бристоль
+    static readonly Regex AssortRx = new(@"\bв\s*а[сc]{1,2}[\s.\-]*т[еe]\b|\bа[сc]{2}[\s.\-]*т[еe]\b|ассорт|ас-те|асс-те",
+                                         RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    static readonly Regex CardRx = new(@"^(карт[еыуa]|картой|kapt[eo])[:.,]?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static bool IsAssort(string s) => AssortRx.IsMatch(s ?? "");
+
     public static (string Key, List<Row> Rows) Auto(List<W> words, List<QrBox> qrs, string file)
+    {
+        var (key, rows) = AutoCore(words, qrs, file);
+        bool card = words.Any(x => CardRx.IsMatch(x.Text)) || Regex.IsMatch(JoinLines(words), @"по\s*карт[еоы]|без\s*карт[ыи]|\bкартой\b", RegexOptions.IgnoreCase);
+        return (key, rows.Select(r => r with { Assort = r.Assort || IsAssort(r.Name), Card = card }).ToList());
+    }
+
+    static (string Key, List<Row> Rows) AutoCore(List<W> words, List<QrBox> qrs, string file)
     {
         var promo = Promo(words, file);
         if (promo.Count > 0) return ("", promo);
@@ -476,7 +489,7 @@ static class Parsers
             }
             var name = Name(area);
             rows.Add(new Row(file, name, LinePrice(p, words), code?.Text ?? "",
-                             new Bx(xl, top - H * 0.3, xr, p.Bottom + H * 0.4), null, H));
+                             new Bx(xl, top - H * 0.3, xr, p.Bottom + H * 0.4), null, H, IsAssort(JoinLines(area))));
         }
         return rows;
     }
@@ -514,11 +527,12 @@ static class Parsers
             var nameWords = words.Where(x => x.Cx >= xl && x.Cx <= xr && x.Cy < a.Top && x.Cy > nameTop && x != code
                                              && !NoiseRx.IsMatch(x.Text) && !Skip.Contains(x.Text)
                                              && !Regex.IsMatch(x.Text, @"^\d+/\d+") && !Regex.IsMatch(x.Text, @"^[|\\/Il1]+$"));
+            bool assort = IsAssort(JoinLines(nameWords));
             var name = Name(nameWords);
             name = Regex.Replace(name, @"\bв\s+а[сc]+\s*-?\s*т[еe]\b|\bа[сc]+-?т[еe]\b", "", RegexOptions.IgnoreCase);
             name = Regex.Replace(name, @"\s+", " ").Trim();
             rows.Add(new Row(file, name, price, code?.Text ?? "",
-                             new Bx(xl, nameTop - a.H, xr, a.Bottom + a.H * 6)));
+                             new Bx(xl, nameTop - a.H, xr, a.Bottom + a.H * 6), null, 0, assort));
         }
         return rows;
     }

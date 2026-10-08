@@ -122,7 +122,8 @@ sealed class ReviewForm : Form
         pic.Image = Crop(it.Tag);
         old?.Dispose();
         string name = string.IsNullOrWhiteSpace(it.Tag.Name) ? "(не прочитано)" : it.Tag.Name;
-        string auto = it.M.Status == "Не найдено" ? it.M.Reason : $"{it.M.Status}: {Matcher.Clean(it.M.ListName)} ({Math.Round(it.M.Score * 100)}%)";
+        string auto = it.M.Status == "Не найдено" || it.M.ListRow == 0 ? it.M.Reason
+            : $"{it.M.Status}: {Matcher.Clean(it.M.ListName)} ({Math.Round(it.M.Score * 100)}%)" + (it.M.Reason.Length > 0 ? " — " + it.M.Reason : "");
         lblInfo.Text = $"{it.Chain.Name} · {it.Tag.File}   код: {(string.IsNullOrEmpty(it.Tag.Code) ? "—" : it.Tag.Code)}\n" +
                        $"Распознано: {name}\nАвтомат: {auto}";
         tbPrice.Text = it.Price?.ToString("0.00") ?? "";

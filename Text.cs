@@ -95,6 +95,7 @@ static class Txt
         if (LetterRun.Matches(t).Select(x => x.Length).DefaultIfEmpty(0).Max() >= 3) return true;
         if (Regex.IsMatch(t, @"^\d+([.,]\d+)?(г|гр|кг|мл|л|шт|пак|%)\.?$", RegexOptions.IgnoreCase)) return true;
         if (Regex.IsMatch(t, @"^№\s*\d+$")) return true;
+        if (Regex.IsMatch(t, @"^сл[.*]?\d*$", RegexOptions.IgnoreCase)) return true;   // «2 сл*4» — число слоёв
         if (Regex.IsMatch(t, @"^\d+\*$")) return true;
         if (Regex.IsMatch(t, @"^[^\W\d_]{1,2}/[^\W\d_]{1,3}\.?$")) return true;   // ж/б, в/к, м/уп
         if (Regex.IsMatch(t, @"^\d+-?[^\W\d_]{1,2}$")) return true;              // 2-х
