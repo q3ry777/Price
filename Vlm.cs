@@ -306,4 +306,19 @@ static class Vlm
                 res.Add(new TagRow(key, r with { FullPath = path, Doubt = true, Why = "ценник нашёл только Paddle, нейросеть его не увидела" }));
         return res.Count > 0 ? res : paddle;
     }
+
+    // Модели, загруженные сейчас в память (видеокарту).
+    public static async Task<List<string>> Loaded()
+    {
+        var j = JsonNode.Parse(await Http.GetStringAsync(Url + "/api/ps"));
+        return (j?["models"]?.AsArray() ?? new JsonArray()).Select(m => m?["name"]?.ToString() ?? "").Where(n => n.Length > 0).ToList();
+    }
+
+    // Выгрузить из видеопамяти все загруженные модели. Возвращает, сколько было выгружено.
+    public static async Task<int> UnloadAll()
+    {
+        var models = await Loaded();
+        foreach (var m in models) await Unload(m);
+        return models.Count;
+    }
 }

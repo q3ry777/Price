@@ -53,6 +53,7 @@ class MainForm : Form
     readonly ComboBox cbMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
     readonly CheckBox chkVlm = new() { Text = "Нейросеть (Ollama):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(30, 3, 3, 3) };
     readonly ComboBox cbVlm = new() { DropDownStyle = ComboBoxStyle.DropDown, Width = 220 };
+    readonly Button btnVlmOff = new() { Text = "Выгрузить нейросеть", AutoSize = true, Margin = new Padding(6, 1, 3, 1) };
     readonly TextBox tbToken = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true,
         PlaceholderText = "Токен GitHub (нужен, только если репозиторий приватный)" };
     readonly Button btnUpd = new() { Text = "Обновления", Dock = DockStyle.Fill };
@@ -63,12 +64,12 @@ class MainForm : Form
     public MainForm()
     {
         Text = $"Ценники → Excel  v{Updater.Current.ToString(3)}";
-        Size = new Size(900, 420);
+        Size = new Size(1000, 420);
         StartPosition = FormStartPosition.CenterScreen;
 
         var dateRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         dateRow.Controls.Add(chkDate); dateRow.Controls.Add(dtp);
-        dateRow.Controls.Add(chkVlm); dateRow.Controls.Add(cbVlm);
+        dateRow.Controls.Add(chkVlm); dateRow.Controls.Add(cbVlm); dateRow.Controls.Add(btnVlmOff);
 
         cbMode.Items.AddRange(new object[] { "Обычное распознавание", "Точный режим — только для проблемных фото", "Точный режим — для всех фото (медленно)" });
         cbMode.SelectedIndex = 1;
@@ -111,6 +112,20 @@ class MainForm : Form
             if (d.ShowDialog() == DialogResult.OK) tbOut.Text = d.FileName;
         };
         btnStart.Click += async (_, _) => await Run();
+        btnVlmOff.Click += async (_, _) =>
+        {
+            btnVlmOff.Enabled = false;
+            try
+            {
+                int n = await Vlm.UnloadAll();
+                await Task.Delay(1500);
+                var left = await Vlm.Loaded();
+                lbl.Text = left.Count > 0 ? "Не удалось выгрузить: " + string.Join(", ", left)
+                         : n > 0 ? "Нейросеть выгружена, видеопамять освобождена" : "Нейросеть не была загружена";
+            }
+            catch { lbl.Text = "Ollama не запущена — нейросеть не занимает память"; }
+            finally { btnVlmOff.Enabled = true; }
+        };
 
         LoadSettings();
 
