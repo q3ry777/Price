@@ -6,7 +6,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>PriceTagOcr</AssemblyName>
-    <Version>1.7.1</Version>
+    <Version>1.8.0</Version>
     <PlatformTarget>x64</PlatformTarget>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
@@ -24,5 +24,7 @@
   <ItemGroup>
     <!-- модель распознавания (скачивается workflow сборки в models\eslav_rec) -->
     <None Update="models\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- эталон для теста нейросетей (режим vlm-test) -->
+    <None Update="vlm-truth.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

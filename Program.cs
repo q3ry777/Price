@@ -13,6 +13,12 @@ static class Program
             Task.Run(() => Dump.RunAsync(args[1], args[2])).GetAwaiter().GetResult();
             return;
         }
+        // Тест локальных нейросетей (Ollama): PriceTagOcr.exe --vlm-test <папка с фото> [--models a,b] [--whole] [--limit N]
+        if (args.Length >= 1 && args[0] == "--vlm-test")
+        {
+            VlmTest.Run(args);
+            return;
+        }
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
     }
