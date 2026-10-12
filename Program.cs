@@ -28,7 +28,7 @@ static class Program
 record Bx(double L, double T, double R, double B);
 // Assort — ценник «в ассортименте»; Card — на фото есть цена по карте (отправляется на проверку).
 record Row(string File, string Name, decimal? Price, string Code, Bx? Box = null, string? FullPath = null, double AnchorH = 0,
-           bool Assort = false, bool Card = false, string Ean = "");
+           bool Assort = false, bool Card = false, string Ean = "", bool Doubt = false, string Why = "");
 record Chain(string Name, int Col);
 record ChainRows(Chain Chain, List<Row> Rows);
 
@@ -51,6 +51,8 @@ class MainForm : Form
     readonly CheckBox chkReview = new() { Text = "Проверять сомнительные перед сохранением", AutoSize = true, Checked = true };
     readonly CheckBox chkTodo = new() { Text = "Лист «Доснять» (товары без цены)", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
     readonly ComboBox cbMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    readonly CheckBox chkVlm = new() { Text = "Нейросеть (Ollama):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(30, 3, 3, 3) };
+    readonly ComboBox cbVlm = new() { DropDownStyle = ComboBoxStyle.DropDown, Width = 220 };
     readonly TextBox tbToken = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true,
         PlaceholderText = "Токен GitHub (нужен, только если репозиторий приватный)" };
     readonly Button btnUpd = new() { Text = "Обновления", Dock = DockStyle.Fill };
@@ -66,6 +68,7 @@ class MainForm : Form
 
         var dateRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         dateRow.Controls.Add(chkDate); dateRow.Controls.Add(dtp);
+        dateRow.Controls.Add(chkVlm); dateRow.Controls.Add(cbVlm);
 
         cbMode.Items.AddRange(new object[] { "Обычное распознавание", "Точный режим — только для проблемных фото", "Точный режим — для всех фото (медленно)" });
         cbMode.SelectedIndex = 1;
@@ -137,8 +140,23 @@ class MainForm : Form
                 else MessageBox.Show("Не удалось установить обновление:\n" + last +
                                      "\n\nСкачайте новую версию со страницы Releases и распакуйте вручную.");
             }
+            _ = FillVlmModels();
             if (chkAutoUpd.Checked) await CheckUpdate(true);
         };
+    }
+
+    // Список моделей Ollama, умеющих читать картинки (если Ollama запущена).
+    async Task FillVlmModels()
+    {
+        try
+        {
+            var models = await Vlm.VisionModels();
+            var cur = cbVlm.Text;
+            cbVlm.Items.Clear();
+            foreach (var m in models) cbVlm.Items.Add(m);
+            cbVlm.Text = cur;
+        }
+        catch { }
     }
 
     // ---------- обновление ----------
@@ -195,6 +213,8 @@ class MainForm : Form
         chkTodo.Checked = saved.GetValueOrDefault("todo", "1") == "1";
         cbMode.SelectedIndex = int.TryParse(saved.GetValueOrDefault("mode", "1"), out var md) && md is >= 0 and <= 2 ? md : 1;
         tbToken.Text = saved.GetValueOrDefault("token", "");
+        chkVlm.Checked = saved.GetValueOrDefault("vlm", "0") == "1";
+        cbVlm.Text = saved.GetValueOrDefault("vlmModel", Vlm.DefaultModel);
         chkDate.Checked = saved.GetValueOrDefault("useDate", "") == "1";
         dtp.Value = DateTime.TryParseExact(saved.GetValueOrDefault("date", ""), "yyyy-MM-dd",
                         System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d)
@@ -211,6 +231,8 @@ class MainForm : Form
         saved["todo"] = chkTodo.Checked ? "1" : "0";
         saved["mode"] = cbMode.SelectedIndex.ToString();
         saved["token"] = tbToken.Text.Trim();
+        saved["vlm"] = chkVlm.Checked ? "1" : "0";
+        saved["vlmModel"] = cbVlm.Text.Trim();
         saved["useDate"] = chkDate.Checked ? "1" : "0";
         saved["date"] = dtp.Value.ToString("yyyy-MM-dd");
         try
@@ -302,6 +324,12 @@ class MainForm : Form
     // Аномалия цены: в 2+ раза от прошлой записанной или в 2,5+ раза от других сетей — на проверку.
     static void CheckAnomalies(List<Item> items, Dictionary<(int Col, int Row), double> existing)
     {
+        // нейросеть и Paddle прочитали разные цены (или ценник нашёл только Paddle) — на проверку
+        foreach (var it in items.Where(i => i.Tag.Doubt && i.M.Status is "OK" or "Проверить" && i.M.ListRow > 0))
+        {
+            it.M = it.M with { Status = "Проверить", Reason = it.Tag.Why };
+            it.Anomaly = true;
+        }
         foreach (var it in items.Where(i => i.M.Status is "OK" or "Проверить" && i.M.ListRow > 0 && i.Price != null && i.Chain.Col > 0))
         {
             decimal p = it.Price!.Value;
@@ -408,6 +436,25 @@ class MainForm : Form
                 return;
             }
 
+            // нейросеть: проверяем, что Ollama запущена и модель скачана; иначе — предложить продолжить без неё
+            string? vlmModel = null;
+            if (chkVlm.Checked)
+            {
+                string model = string.IsNullOrWhiteSpace(cbVlm.Text) ? Vlm.DefaultModel : cbVlm.Text.Trim();
+                lbl.Text = "Загрузка нейросети…";
+                var problem = await Vlm.Check(model);
+                if (problem == null)
+                {
+                    try { await Vlm.Warmup(model); vlmModel = model; }
+                    catch (Exception ex) { problem = "Модель не загрузилась: " + ex.Message; }
+                }
+                if (problem != null &&
+                    MessageBox.Show($"Нейросеть недоступна.\n{problem}\n\nПродолжить без неё?", "Нейросеть",
+                                    MessageBoxButtons.YesNo) != DialogResult.Yes)
+                { lbl.Text = "Готов"; return; }
+            }
+            int vlmFails = 0, vlmDone = 0;
+
             Ocr.Mode = (OcrMode)Math.Max(0, cbMode.SelectedIndex);
             pb.Maximum = jobs.list.Count; pb.Value = 0;
             var results = new List<TagRow>[jobs.list.Count];
@@ -424,6 +471,18 @@ class MainForm : Form
                         var root = ex.GetBaseException();
                         LogError(f, ex);
                         results[i] = new List<TagRow> { new("", new Row(Path.GetFileName(f), $"ОШИБКА: {root.GetType().Name}: {root.Message}", null, "")) };
+                    }
+                    // нейросеть читает фото целиком; при сбое остаётся результат Paddle, после 3 сбоев подряд — отключается
+                    if (vlmModel != null && Volatile.Read(ref vlmFails) < 3)
+                    {
+                        try
+                        {
+                            var tags = await Vlm.ReadPhoto(vlmModel, f);
+                            results[i] = Vlm.Merge(results[i], tags, Path.GetFileName(f), f);
+                            Interlocked.Exchange(ref vlmFails, 0);
+                            Interlocked.Increment(ref vlmDone);
+                        }
+                        catch (Exception ex) { LogError(f + " (нейросеть)", ex); Interlocked.Increment(ref vlmFails); }
                     }
                     int n = Interlocked.Increment(ref done);
                     BeginInvoke(() => { pb.Value = n; lbl.Text = $"{n} / {jobs.list.Count}"; });
@@ -479,7 +538,10 @@ class MainForm : Form
                 History.Save();
             }
             finally { wb?.Dispose(); }
-            lbl.Text = $"Готово: фото {jobs.list.Count}, пропущено старых: {jobs.skipped}. {summary}";
+            string vlmInfo = vlmModel == null ? "" : vlmFails >= 3
+                ? $" Нейросеть отключилась после сбоев (прочитано {vlmDone} фото), подробности в error.log."
+                : $" Нейросеть: {vlmDone} фото.";
+            lbl.Text = $"Готово: фото {jobs.list.Count}, пропущено старых: {jobs.skipped}. {summary}{vlmInfo}";
         }
         catch (Exception ex) { ShowError(ex); }
         finally { btnStart.Enabled = true; }

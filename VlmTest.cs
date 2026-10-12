@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using ClosedXML.Excel;
 using OpenCvSharp;
+using static Vlm;
 
 // Тест локальных нейросетей (VLM через Ollama) на ваших фото. Обычная работа программы не меняется.
 //   PriceTagOcr.exe --vlm-test <папка с фото> [--out файл.xlsx] [--models a,b] [--whole] [--limit N] [--url http://localhost:11434]
@@ -18,95 +19,12 @@ static class VlmTest
 {
     [DllImport("kernel32.dll")] static extern bool AllocConsole();
 
-    public static readonly string[] Chains = { "Агротек", "Оптовик", "Юкидим", "Красное и Белое", "Бристоль", "неизвестно" };
 
     static readonly Dictionary<string, string> KeyToChain = new()
     {
         ["agrotek"] = "Агротек", ["optovik"] = "Оптовик", ["yukidim"] = "Юкидим",
         ["krasnoe"] = "Красное и Белое", ["bristol"] = "Бристоль", [""] = "неизвестно"
     };
-
-    const string SystemPrompt = """
-        Ты точно читаешь ценники российских магазинов с фотографий. Отвечай только JSON по заданной схеме.
-        Правила:
-        - chain — сеть по признакам на ценнике:
-          «Агротек»: сверху шапка ООО "Агротек Маркет - СВ", есть «Ед.:» и «Цена:»;
-          «Оптовик»: две цены с подписями РОЗНИЧНАЯ и ОПТОВАЯ;
-          «Юкидим»: сверху «Макеров А.В. ИП»;
-          «Красное и Белое»: QR-код слева внизу, под ценой; название над ценой;
-          «Бристоль»: QR-код слева вверху, над ценой; название под ценой;
-          иначе «неизвестно».
-        - name — название товара целиком, как напечатано: вид товара, бренд, вкус/сорт, вес или объём, жирность %, число слоёв.
-          Без названия магазина, юрлица, дат, кодов, слов «Цена», «Ед.», «руб».
-        - price — действующая цена: крупная и не зачёркнутая. Если есть «старая» и «новая» цена — новая.
-          Если есть цена со скидкой и без скидки — цена со скидкой (не зачёркнутая).
-        - old_price — зачёркнутая или «старая» цена, иначе 0.
-        - card_price — цена «по карте» / «с картой», иначе 0. no_card_price — цена «без карты», иначе 0.
-        - retail_price и wholesale_price — розничная и оптовая цена, иначе 0.
-        - assortment — true, если на ценнике написано «в ассортименте» (сокращённо «в асс-те», «в ас-те»).
-        - handwritten — true, если ценник написан от руки.
-        - barcode — цифры под штрихкодом (8 или 13 цифр), если их видно, иначе пустая строка.
-        - readable — false, если ценник обрезан или не читается.
-        Цены — числа в рублях, копейки через точку. Копейки часто напечатаны мелко справа сверху:
-        крупно «128» и мелко «89» — это 128.89; «144» и «.50» — это 144.5; «189» и «00» — это 189; «670.00 руб.» — это 670.
-        Ничего не придумывай: чего не видно — 0 или пустая строка.
-        """;
-
-    const string TagPrompt = "На изображении ценник. Если ценников несколько — читай тот, что в центре, соседние по краям игнорируй.";
-    const string PhotoPrompt = "На фото один или несколько ценников. Верни в tags каждый полностью видимый ценник (слева направо, сверху вниз).";
-
-    static JsonObject TagSchema() => new()
-    {
-        ["type"] = "object",
-        ["properties"] = new JsonObject
-        {
-            ["chain"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(Chains.Select(c => (JsonNode)c).ToArray()) },
-            ["name"] = new JsonObject { ["type"] = "string" },
-            ["price"] = new JsonObject { ["type"] = "number" },
-            ["old_price"] = new JsonObject { ["type"] = "number" },
-            ["card_price"] = new JsonObject { ["type"] = "number" },
-            ["no_card_price"] = new JsonObject { ["type"] = "number" },
-            ["retail_price"] = new JsonObject { ["type"] = "number" },
-            ["wholesale_price"] = new JsonObject { ["type"] = "number" },
-            ["assortment"] = new JsonObject { ["type"] = "boolean" },
-            ["handwritten"] = new JsonObject { ["type"] = "boolean" },
-            ["barcode"] = new JsonObject { ["type"] = "string" },
-            ["readable"] = new JsonObject { ["type"] = "boolean" },
-        },
-        ["required"] = new JsonArray("chain", "name", "price", "old_price", "card_price", "no_card_price",
-                                     "retail_price", "wholesale_price", "assortment", "handwritten", "barcode", "readable")
-    };
-
-    static JsonObject PhotoSchema() => new()
-    {
-        ["type"] = "object",
-        ["properties"] = new JsonObject { ["tags"] = new JsonObject { ["type"] = "array", ["items"] = TagSchema() } },
-        ["required"] = new JsonArray("tags")
-    };
-
-    // Ответ модели по одному ценнику.
-    public record Tag(string Chain, string Name, decimal Price, decimal Old, decimal Card, decimal NoCard,
-                      decimal Retail, decimal Wholesale, bool Assort, bool Hand, string Barcode, bool Readable)
-    {
-        // Какую цену записать — правилами программы, а не моделью.
-        public decimal? Chosen =>
-            !Readable ? null : Retail > 0 ? Retail : NoCard > 0 ? NoCard : Price > 0 ? Price : null;
-
-        public string Extra()
-        {
-            var p = new List<string>();
-            if (Old > 0) p.Add($"старая {Old}");
-            if (Card > 0) p.Add($"по карте {Card}");
-            if (NoCard > 0) p.Add($"без карты {NoCard}");
-            if (Retail > 0) p.Add($"розн. {Retail}");
-            if (Wholesale > 0) p.Add($"опт. {Wholesale}");
-            if (Assort) p.Add("в ассортименте");
-            if (Hand) p.Add("от руки");
-            if (Barcode.Length > 0) p.Add("ШК " + Barcode);
-            if (!Readable) p.Add("не читается");
-            return string.Join(", ", p);
-        }
-    }
 
     sealed class Crop
     {
@@ -123,9 +41,6 @@ static class VlmTest
 
     public record Truth(string File, string Chain, string Name, decimal? Price);
 
-    static string url = "http://localhost:11434";
-    static readonly HashSet<string> Thinking = new(); // модели с режимом «рассуждений» — для теста он выключается
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(10) };
 
     public static void Run(string[] args)
     {
@@ -161,7 +76,7 @@ static class VlmTest
                     models = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(); break;
                 case "--whole": whole = true; break;
                 case "--limit" when i + 1 < args.Length: limit = int.Parse(args[++i]); break;
-                case "--url" when i + 1 < args.Length: url = args[++i].TrimEnd('/'); break;
+                case "--url" when i + 1 < args.Length: Url = args[++i].TrimEnd('/'); break;
             }
         }
         if (!Directory.Exists(dir)) throw new Exception($"Папка с фото не найдена: «{dir}».\nЗапуск: PriceTagOcr.exe --vlm-test \"C:\\папка\\с\\фото\"");
@@ -170,10 +85,10 @@ static class VlmTest
         Console.WriteLine($"Фото: {dir}\nОтчёт: {outPath}\n");
 
         // ---- Ollama и модели ----
-        try { var v = await Http.GetStringAsync(url + "/api/version"); Console.WriteLine("Ollama: " + JsonNode.Parse(v)?["version"]); }
-        catch { throw new Exception($"Ollama не отвечает ({url}). Установите и запустите её: winget install Ollama.Ollama"); }
+        try { var v = await Http.GetStringAsync(Url + "/api/version"); Console.WriteLine("Ollama: " + JsonNode.Parse(v)?["version"]); }
+        catch { throw new Exception($"Ollama не отвечает ({Url}). Установите и запустите её: winget install Ollama.Ollama"); }
 
-        var installed = (JsonNode.Parse(await Http.GetStringAsync(url + "/api/tags"))?["models"]?.AsArray() ?? new JsonArray())
+        var installed = (JsonNode.Parse(await Http.GetStringAsync(Url + "/api/tags"))?["models"]?.AsArray() ?? new JsonArray())
                         .Select(m => m?["name"]?.ToString() ?? "").Where(n => n.Length > 0).ToList();
         if (models.Count == 0)
         {
@@ -322,102 +237,6 @@ static class VlmTest
         return res;
     }
 
-    static byte[] Jpg(Mat m, double k, int q)
-    {
-        using var sized = Math.Abs(k - 1) < 0.01 ? m.Clone()
-            : m.Resize(new OpenCvSharp.Size(0, 0), k, k, k > 1 ? InterpolationFlags.Cubic : InterpolationFlags.Area);
-        Cv2.ImEncode(".jpg", sized, out var buf, new ImageEncodingParam(ImwriteFlags.JpegQuality, q));
-        return buf;
-    }
-
-    static byte[] Encode(string path, int maxSide)
-    {
-        using var src = Cv2.ImDecode(File.ReadAllBytes(path), ImreadModes.Color);
-        return Jpg(src, Math.Min(1.0, (double)maxSide / Math.Max(src.Width, src.Height)), 90);
-    }
-
-    // ---------- Ollama ----------
-    static async Task<bool> IsVision(string model)
-    {
-        try
-        {
-            var body = new JsonObject { ["model"] = model };
-            using var resp = await Http.PostAsync(url + "/api/show", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"));
-            var j = JsonNode.Parse(await resp.Content.ReadAsStringAsync());
-            var caps = j?["capabilities"]?.AsArray().Select(x => x?.ToString()).ToList();
-            if (caps != null && caps.Contains("thinking")) Thinking.Add(model);
-            if (caps != null) return caps.Contains("vision");
-        }
-        catch { }
-        return Regex.IsMatch(model, @"vl|vision|gemma3|minicpm-v|llava|mistral-small3", RegexOptions.IgnoreCase);
-    }
-
-    static async Task<double> Warmup(string model)
-    {
-        var sw = Stopwatch.StartNew();
-        var body = new JsonObject { ["model"] = model, ["keep_alive"] = "30m" };
-        using var resp = await Http.PostAsync(url + "/api/generate", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"));
-        resp.EnsureSuccessStatusCode();
-        return sw.Elapsed.TotalSeconds;
-    }
-
-    static async Task Unload(string model)
-    {
-        try
-        {
-            var body = new JsonObject { ["model"] = model, ["keep_alive"] = 0 };
-            using var resp = await Http.PostAsync(url + "/api/generate", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"));
-        }
-        catch { }
-    }
-
-    static async Task<string> Chat(string model, string prompt, byte[] jpeg, JsonObject schema, int ctx = 8192)
-    {
-        var body = new JsonObject
-        {
-            ["model"] = model,
-            ["stream"] = false,
-            ["keep_alive"] = "30m",
-            ["format"] = schema,
-            ["options"] = new JsonObject { ["temperature"] = 0, ["num_ctx"] = ctx, ["num_predict"] = ctx > 8192 ? 3000 : 600 },
-            ["messages"] = new JsonArray
-            {
-                new JsonObject { ["role"] = "system", ["content"] = SystemPrompt },
-                new JsonObject { ["role"] = "user", ["content"] = prompt, ["images"] = new JsonArray(Convert.ToBase64String(jpeg)) }
-            }
-        };
-        if (Thinking.Contains(model)) body["think"] = false;
-        using var resp = await Http.PostAsync(url + "/api/chat", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"));
-        var text = await resp.Content.ReadAsStringAsync();
-        if (!resp.IsSuccessStatusCode) throw new Exception($"{(int)resp.StatusCode}: {text}");
-        var content = JsonNode.Parse(text)?["message"]?["content"]?.ToString() ?? "";
-        // на случай, если модель обернула JSON в ```json … ```
-        var m = Regex.Match(content, @"\{[\s\S]*\}");
-        return m.Success ? m.Value : content;
-    }
-
-    static Tag ParseTag(JsonNode? j)
-    {
-        decimal D(string k)
-        {
-            var n = j?[k];
-            if (n == null) return 0;
-            try
-            {
-                if (n.GetValueKind() == JsonValueKind.Number) return Math.Round(n.GetValue<decimal>(), 2);
-                var s = n.ToString().Replace(" ", "").Replace(',', '.');
-                return decimal.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var v) ? Math.Round(v, 2) : 0;
-            }
-            catch { return 0; }
-        }
-        bool B(string k) { try { return j?[k]?.GetValue<bool>() ?? false; } catch { return false; } }
-        string S(string k) => j?[k]?.ToString().Trim() ?? "";
-        bool readable = j?["readable"] == null || B("readable");
-        return new Tag(S("chain"), S("name"), D("price"), D("old_price"), D("card_price"), D("no_card_price"),
-                       D("retail_price"), D("wholesale_price"), B("assortment"), B("handwritten"),
-                       Regex.Replace(S("barcode"), @"\D", ""), readable);
-    }
-
     // ---------- эталон ----------
     // vlm-truth.csv: файл;сеть;название;цена (UTF-8). Берётся из папки с фото, иначе рядом с программой.
     static List<Truth> LoadTruth(string dir)
@@ -462,16 +281,6 @@ static class VlmTest
                 c.T = bs >= 0.35 ? best : null;
             }
         }
-    }
-
-    // Сходство названий: общие основы слов (5 букв) и числа, коэффициент Дайса.
-    public static double Sim(string a, string b)
-    {
-        static HashSet<string> St(string s) => Regex.Matches((s ?? "").ToUpperInvariant().Replace('Ё', 'Е'), @"[А-ЯA-Z]{2,}|\d+(?:[.,]\d+)?")
-            .Select(m => char.IsDigit(m.Value[0]) ? m.Value.Replace(',', '.') : (m.Value.Length > 5 ? m.Value[..5] : m.Value)).ToHashSet();
-        var x = St(a); var y = St(b);
-        if (x.Count == 0 || y.Count == 0) return 0;
-        return 2.0 * x.Intersect(y).Count() / (x.Count + y.Count);
     }
 
     static bool Eq(decimal? a, decimal? b) => a != null && b != null && Math.Abs(a.Value - b.Value) < 0.005m;
@@ -627,7 +436,7 @@ static class VlmTest
                 foreach (var (file, tags, sec, raw) in list)
                 {
                     var ts = truth.Where(t => t.File.Equals(file, StringComparison.OrdinalIgnoreCase) && t.Price != null).ToList();
-                    int ok = ts.Count(t => tags.Any(g => Eq(g.Chosen, t.Price) && Sim(g.Name, t.Name) >= 0.4));
+                    int ok = ts.Count(t => tags.Any(g => Eq(g.Chosen, t.Price) && (t.Name.Length == 0 || Sim(g.Name, t.Name) >= 0.4)));
                     okAll += ok; tAll += ts.Count;
                     p.Cell(pr, 1).Value = m; p.Cell(pr, 2).Value = file; p.Cell(pr, 3).Value = tags.Count;
                     if (ts.Count > 0) p.Cell(pr, 4).Value = $"{ok} из {ts.Count}";
