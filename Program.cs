@@ -49,6 +49,7 @@ class MainForm : Form
     readonly CheckBox chkAutoUpd = new() { Text = "Проверять обновления при запуске", AutoSize = true, Checked = true };
     readonly CheckBox chkAutostart = new() { Text = "Запускать вместе с Windows", AutoSize = true };
     readonly CheckBox chkReview = new() { Text = "Проверять сомнительные перед сохранением", AutoSize = true, Checked = true };
+    readonly CheckBox chkPics = new() { Text = "Фото ценников в листах результата", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
     readonly CheckBox chkTodo = new() { Text = "Лист «Доснять» (товары без цены)", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
     readonly ComboBox cbMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
     readonly CheckBox chkVlm = new() { Text = "Нейросеть (Ollama):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(30, 3, 3, 3) };
@@ -77,6 +78,7 @@ class MainForm : Form
         modeRow.Controls.Add(new Label { Text = "Распознавание:", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
         modeRow.Controls.Add(cbMode);
         modeRow.Controls.Add(chkTodo);
+        modeRow.Controls.Add(chkPics);
 
         var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 10, Padding = new Padding(10) };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -226,6 +228,7 @@ class MainForm : Form
         chkAutoUpd.Checked = saved.GetValueOrDefault("autoUpdate", "1") == "1";
         chkReview.Checked = saved.GetValueOrDefault("review", "1") == "1";
         chkTodo.Checked = saved.GetValueOrDefault("todo", "1") == "1";
+        chkPics.Checked = saved.GetValueOrDefault("pics", "1") == "1";
         cbMode.SelectedIndex = int.TryParse(saved.GetValueOrDefault("mode", "1"), out var md) && md is >= 0 and <= 2 ? md : 1;
         tbToken.Text = saved.GetValueOrDefault("token", "");
         chkVlm.Checked = saved.GetValueOrDefault("vlm", "0") == "1";
@@ -244,6 +247,7 @@ class MainForm : Form
         saved["autoUpdate"] = chkAutoUpd.Checked ? "1" : "0";
         saved["review"] = chkReview.Checked ? "1" : "0";
         saved["todo"] = chkTodo.Checked ? "1" : "0";
+        saved["pics"] = chkPics.Checked ? "1" : "0";
         saved["mode"] = cbMode.SelectedIndex.ToString();
         saved["token"] = tbToken.Text.Trim();
         saved["vlm"] = chkVlm.Checked ? "1" : "0";
@@ -515,6 +519,7 @@ class MainForm : Form
                 List<Chain> chainsAll = null!;
                 int codeCol = 0;
                 bool todo = chkTodo.Checked;
+                Thumbs.On = chkPics.Checked;
                 await Task.Run(() =>
                 {
                     wb = OpenShared(tpl);
@@ -593,11 +598,11 @@ class MainForm : Form
                 ws.Cell(r, 2).Value = x.Name;
                 if (x.Price is decimal p) ws.Cell(r, 3).Value = (double)p;
                 ws.Cell(r, 4).Value = x.Code;
-                ws.Cell(r, 5).Value = x.File;
+                Thumbs.Put(ws, r, 5, x);
                 r++;
             }
         ws.Column(3).Style.NumberFormat.Format = "0.00";
-        SetWidths(ws, 18, 60, 10, 16, 22);
+        SetWidths(ws, 18, 60, 10, 16, Thumbs.On ? 33 : 22);
     }
 
     static List<Item> MatchAll(List<ChainRows> perChain, List<(int Row, string Name)> list, Dictionary<string, int>? codes)
@@ -672,7 +677,7 @@ class MainForm : Form
                 bool review = m.Status == "Проверить";
                 if (review) { cell.Style.Fill.BackgroundColor = XLColor.Yellow; chk++; } else ok++;
                 wm.Cell(rm, 1).Value = it.Chain.Name;
-                wm.Cell(rm, 2).Value = it.Tag.File;
+                Thumbs.Put(wm, rm, 2, it.Tag);
                 wm.Cell(rm, 3).Value = it.Tag.Name;
                 wm.Cell(rm, 4).Value = Matcher.Clean(m.ListName);
                 wm.Cell(rm, 5).Value = (double)it.Price.Value;
@@ -692,7 +697,7 @@ class MainForm : Form
             {
                 nf++;
                 wn.Cell(rn, 1).Value = it.Chain.Name;
-                wn.Cell(rn, 2).Value = it.Tag.File;
+                Thumbs.Put(wn, rn, 2, it.Tag);
                 wn.Cell(rn, 3).Value = it.Tag.Name;
                 if (it.Price is decimal p) wn.Cell(rn, 4).Value = (double)p;
                 wn.Cell(rn, 5).Value = m.Reason;
@@ -713,7 +718,7 @@ class MainForm : Form
                     if (had != it.Price!.Value)
                     {
                         nf++;
-                        wn.Cell(rn, 1).Value = it.Chain.Name; wn.Cell(rn, 2).Value = it.Tag.File; wn.Cell(rn, 3).Value = it.Tag.Name;
+                        wn.Cell(rn, 1).Value = it.Chain.Name; Thumbs.Put(wn, rn, 2, it.Tag); wn.Cell(rn, 3).Value = it.Tag.Name;
                         wn.Cell(rn, 4).Value = (double)it.Price!.Value;
                         wn.Cell(rn, 5).Value = $"ассортимент: для «{Matcher.Clean(name)}» уже записана другая цена ({had:0.00}) с другого ценника «в ассортименте»";
                         rn++;
@@ -726,7 +731,7 @@ class MainForm : Form
                 written[(it.Chain.Col, row)] = it.Price.Value;
                 History.Set(it.Chain.Name, name, it.Price.Value);
                 wm.Cell(rm, 1).Value = it.Chain.Name;
-                wm.Cell(rm, 2).Value = it.Tag.File;
+                Thumbs.Put(wm, rm, 2, it.Tag);
                 wm.Cell(rm, 3).Value = it.Tag.Name + " (в ассортименте)";
                 wm.Cell(rm, 4).Value = Matcher.Clean(name);
                 wm.Cell(rm, 5).Value = (double)it.Price.Value;
@@ -738,15 +743,15 @@ class MainForm : Form
             if (added == 0 && (it.M.Targets?.Count ?? 0) > 0 && it.M.Targets!.All(tg => items.Any(x => x.M.Status != "Ассортимент" && x.M.ListRow == tg.Row && x.Chain.Col == it.Chain.Col)))
             {
                 nf++;
-                wn.Cell(rn, 1).Value = it.Chain.Name; wn.Cell(rn, 2).Value = it.Tag.File; wn.Cell(rn, 3).Value = it.Tag.Name;
+                wn.Cell(rn, 1).Value = it.Chain.Name; Thumbs.Put(wn, rn, 2, it.Tag); wn.Cell(rn, 3).Value = it.Tag.Name;
                 wn.Cell(rn, 4).Value = (double)it.Price!.Value;
                 wn.Cell(rn, 5).Value = "в ассортименте: у всех аналогов есть свои точные ценники";
                 rn++;
             }
         }
 
-        SetWidths(wm, 18, 22, 50, 50, 10, 14, 12, 12);
-        SetWidths(wn, 18, 22, 50, 10, 60);
+        SetWidths(wm, 18, Thumbs.On ? 33 : 22, 50, 50, 10, 14, 12, 12);
+        SetWidths(wn, 18, Thumbs.On ? 33 : 22, 50, 10, 60);
 
         // «Доснять»: товары Лист2, у которых по сети так и нет цены — чек-лист на следующий поход
         int todoCount = 0;
