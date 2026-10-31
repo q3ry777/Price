@@ -457,7 +457,8 @@ class MainForm : Form
     static bool IsCodeHeader(string h)
     {
         var l = h.ToLowerInvariant();
-        return l.Contains("штрих") || l.Contains("ean") || l.Contains("артикул") || Regex.IsMatch(l, @"(^|\s)код");
+        return l.Contains("штрих") || l.Contains("ean") || l.Contains("артикул") || l.Contains("barcode")
+               || Regex.IsMatch(l, @"(^|\s)код") || Regex.IsMatch(l, @"(^|[\s(])шк($|[\s).:,])");
     }
 
     // Список товаров Лист2 и (если есть колонка «Код»/«Штрихкод»/«EAN») индекс код -> строка.
