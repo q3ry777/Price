@@ -13,6 +13,9 @@ sealed class Prepared : IDisposable
     public void Dispose() => Wb?.Dispose();
 }
 
+// Фото и сеть, если она задана папкой (короткий ключ agrotek… или заголовок столбца Лист2); null — определить по ценнику.
+record Photo(string Path, string? Key = null);
+
 static class Pipeline
 {
     // Видеокарта и движки одни на программу — одновременно идёт только одна обработка.
@@ -34,6 +37,27 @@ static class Pipeline
         return (list, skipped);
     }
 
+    static readonly string[] KnownKeys = { "agrotek", "optovik", "yukidim", "krasnoe", "bristol" };
+
+    // Ключ сети по заголовку столбца Лист2 (agrotek.ru → agrotek); незнакомая сеть — сам заголовок.
+    public static string ChainKey(string chainName) =>
+        KnownKeys.FirstOrDefault(k => chainName.Contains(k, StringComparison.OrdinalIgnoreCase)) ?? chainName;
+
+    // Отдельные папки по сетям: сеть каждого фото известна заранее.
+    public static (List<Photo> Photos, int Skipped) FindPhotosByChain(Dictionary<string, string> folders, DateTime? from)
+    {
+        var res = new List<Photo>();
+        int skipped = 0;
+        foreach (var (chain, dir) in folders)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+            var (files, sk) = FindPhotos(dir, from);
+            skipped += sk;
+            res.AddRange(files.Select(f => new Photo(f, ChainKey(chain))));
+        }
+        return (res, skipped);
+    }
+
     // Проверка и загрузка нейросети. null — готова, иначе текст проблемы.
     public static async Task<string?> PrepareVlm(string model)
     {
@@ -45,23 +69,23 @@ static class Pipeline
 
     public sealed record RecResult(List<TagRow> All, int VlmDone, bool VlmBroken);
 
-    public static async Task<RecResult> Recognize(List<string> files, OcrMode mode, string? vlmModel, Action<int> progress)
+    public static async Task<RecResult> Recognize(List<Photo> photos, OcrMode mode, string? vlmModel, Action<int> progress)
     {
         Ocr.Mode = mode;
-        var results = new List<TagRow>[files.Count];
+        var results = new List<TagRow>[photos.Count];
         int done = 0, vlmFails = 0, vlmDone = 0;
         await Parallel.ForEachAsync(
-            Enumerable.Range(0, files.Count),
+            Enumerable.Range(0, photos.Count),
             new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount - 1) },
             async (i, ct) =>
             {
-                var f = files[i];
-                try { results[i] = await Ocr.Recognize(f); }
+                var f = photos[i].Path;
+                try { results[i] = await Ocr.Recognize(f, photos[i].Key); }
                 catch (Exception ex)
                 {
                     var root = ex.GetBaseException();
                     MainForm.LogError(f, ex);
-                    results[i] = new List<TagRow> { new("", new Row(Path.GetFileName(f), $"ОШИБКА: {root.GetType().Name}: {root.Message}", null, "")) };
+                    results[i] = new List<TagRow> { new(photos[i].Key ?? "", new Row(Path.GetFileName(f), $"ОШИБКА: {root.GetType().Name}: {root.Message}", null, "")) };
                 }
                 // нейросеть читает фото целиком; при сбое остаётся результат Paddle, после 3 сбоев подряд — отключается
                 if (vlmModel != null && Volatile.Read(ref vlmFails) < 3)

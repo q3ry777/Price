@@ -10,7 +10,8 @@ using System.Text.Json;
 // сопоставляет с Лист2, отдаёт клиенту сомнительные ценники на проверку, по решениям записывает Excel.
 // Справочник и история цен — на сервере, общие для всех клиентов. Простой HTTP на TcpListener:
 // не нужны права администратора, регистрация URL и ASP.NET.
-record JobOptions(int Mode, bool Todo, bool Pics, bool Review);
+// Keys: имя фото в задании → сеть (если фото из папки конкретной сети).
+record JobOptions(int Mode, bool Todo, bool Pics, bool Review, Dictionary<string, string>? Keys = null);
 record JobStatus(string State, int Done, int Total, string Message);
 record ReviewDto(int Idx, string Chain, int Col, Row Tag, string Status, int ListRow, string ListName, double Score,
                  string Reason, string Source, List<string>? Cands, bool Anomaly);
@@ -260,7 +261,8 @@ static class Server
             var opts = JsonSerializer.Deserialize<JobOptions>(await File.ReadAllTextAsync(Path.Combine(j.Dir, "options.json")), Net.Json)
                        ?? new JobOptions(1, true, true, true);
             var tpl = Path.Combine(j.Dir, "template.xlsx");
-            var files = Pipeline.FindPhotos(Path.Combine(j.Dir, "photos"), null).Files;
+            var files = Pipeline.FindPhotos(Path.Combine(j.Dir, "photos"), null).Files
+                .Select(f => new Photo(f, opts.Keys?.GetValueOrDefault(Path.GetFileName(f)))).ToList();
             j.Total = files.Count;
             Info?.Invoke($"Сервер: задание с другого ПК — {files.Count} фото, ожидание очереди…");
             j.Message = "Ждёт очереди: на сервере идёт другая обработка…";
@@ -351,15 +353,26 @@ static class Client
     }
 
     // Пакет задания: шаблон, параметры, фото (jpg не сжимаем — бесполезно и медленно).
-    public static string Pack(string tpl, List<string> files, JobOptions o)
+    // Одинаковые имена из разных папок сетей получают приставку. Возвращает zip и «имя в задании → локальный файл».
+    public static (string Zip, Dictionary<string, string> Local) Pack(string tpl, List<Photo> photos, JobOptions o)
     {
+        var local = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in photos)
+        {
+            string name = Path.GetFileName(p.Path);
+            for (int i = 2; local.ContainsKey(name); i++) name = $"{i}_{Path.GetFileName(p.Path)}";
+            local[name] = p.Path;
+            if (p.Key != null) keys[name] = p.Key;
+        }
+        o = o with { Keys = keys.Count > 0 ? keys : null };
         var zip = Path.Combine(Path.GetTempPath(), "PriceTagOcr-job-" + Guid.NewGuid().ToString("N") + ".zip");
         using var z = ZipFile.Open(zip, ZipArchiveMode.Create);
         using (var fs = new FileStream(tpl, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         using (var e = z.CreateEntry("template.xlsx", CompressionLevel.Fastest).Open()) fs.CopyTo(e);
         using (var w = new StreamWriter(z.CreateEntry("options.json").Open())) w.Write(JsonSerializer.Serialize(o));
-        foreach (var f in files) z.CreateEntryFromFile(f, "photos/" + Path.GetFileName(f), CompressionLevel.NoCompression);
-        return zip;
+        foreach (var (name, path) in local) z.CreateEntryFromFile(path, "photos/" + name, CompressionLevel.NoCompression);
+        return (zip, local);
     }
 
     // Строки проверки с сервера → Item для обычного окна проверки; фото берутся локальные (те же, что отправлены).

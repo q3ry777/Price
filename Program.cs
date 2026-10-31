@@ -42,6 +42,9 @@ class MainForm : Form
     readonly TextBox tbOut = new() { Dock = DockStyle.Fill, PlaceholderText = "Куда сохранить результат (.xlsx)" };
     readonly Button btnTpl = new() { Text = "Файл хаммеры…", Dock = DockStyle.Fill };
     readonly Button btnIn = new() { Text = "Папка с фото…", Dock = DockStyle.Fill };
+    readonly ComboBox cbFolders = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+    string commonDir = "";                                  // одна общая папка
+    Dictionary<string, string> chainFolders = new();        // сеть (заголовок Лист2) → папка
     readonly Button btnOut = new() { Text = "Сохранить в…", Dock = DockStyle.Fill };
     readonly Button btnStart = new() { Text = "Старт", Dock = DockStyle.Fill };
     readonly CheckBox chkDate = new() { Text = "Только фото начиная с даты:", AutoSize = true, Anchor = AnchorStyles.Left };
@@ -100,7 +103,13 @@ class MainForm : Form
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
         foreach (var h in new[] { 34, 34, 34, 34, 34, 34, 30, 34, 40, 24, 28 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         t.Controls.Add(tbTpl, 0, 0); t.Controls.Add(btnTpl, 1, 0);
-        t.Controls.Add(tbIn, 0, 1); t.Controls.Add(btnIn, 1, 1);
+        cbFolders.Items.AddRange(new object[] { "Одна папка для всех сетей", "Отдельная папка для каждой сети" });
+        cbFolders.SelectedIndex = 0;
+        var inRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        inRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+        inRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        inRow.Controls.Add(cbFolders, 0, 0); inRow.Controls.Add(tbIn, 1, 0);
+        t.Controls.Add(inRow, 0, 1); t.Controls.Add(btnIn, 1, 1);
         t.Controls.Add(tbOut, 0, 2); t.Controls.Add(btnOut, 1, 2);
         t.Controls.Add(dateRow, 0, 3); t.SetColumnSpan(dateRow, 2);
         t.Controls.Add(modeRow, 0, 4); t.SetColumnSpan(modeRow, 2);
@@ -121,9 +130,22 @@ class MainForm : Form
         };
         btnIn.Click += (_, _) =>
         {
-            using var d = new FolderBrowserDialog();
-            if (d.ShowDialog() == DialogResult.OK) tbIn.Text = d.SelectedPath;
+            if (cbFolders.SelectedIndex == 0)
+            {
+                using var d = new FolderBrowserDialog();
+                if (d.ShowDialog() == DialogResult.OK) tbIn.Text = d.SelectedPath;
+                return;
+            }
+            string tpl = tbTpl.Text.Trim();
+            if (!File.Exists(tpl)) { MessageBox.Show("Сначала выберите файл хаммеры.xlsx — список сетей берётся из Лист2."); return; }
+            List<string> chains;
+            try { using var wb = OpenShared(tpl); chains = ReadChains(wb).Select(c => c.Name).ToList(); }
+            catch (Exception ex) { MessageBox.Show("Не удалось прочитать сети из Лист2: " + ex.Message); return; }
+            using var f = new ChainFoldersForm(chains, chainFolders);
+            if (f.ShowDialog(this) == DialogResult.OK) { chainFolders = f.Result; UpdateFolderUi(); SaveSettings(); }
         };
+        cbFolders.SelectedIndexChanged += (_, _) => UpdateFolderUi();
+        tbIn.TextChanged += (_, _) => { if (cbFolders.SelectedIndex == 0) commonDir = tbIn.Text.Trim(); };
         btnOut.Click += (_, _) =>
         {
             using var d = new SaveFileDialog { Filter = "Excel|*.xlsx", FileName = "ценники.xlsx" };
@@ -199,6 +221,17 @@ class MainForm : Form
         catch { }
     }
 
+    // ---------- папки с фото ----------
+    void UpdateFolderUi()
+    {
+        bool per = cbFolders.SelectedIndex == 1;
+        tbIn.ReadOnly = per;
+        btnIn.Text = per ? "Папки сетей…" : "Папка с фото…";
+        tbIn.Text = !per ? commonDir
+            : chainFolders.Count == 0 ? "папки не выбраны — нажмите «Папки сетей…»"
+            : string.Join(";  ", chainFolders.Select(kv => $"{kv.Key}: {Path.GetFileName(kv.Value.TrimEnd('\\'))}"));
+    }
+
     // ---------- сервер / клиент ----------
     void UpdateServerVlm() =>
         Server.VlmModel = chkVlm.Checked ? (string.IsNullOrWhiteSpace(cbVlm.Text) ? Vlm.DefaultModel : cbVlm.Text.Trim()) : null;
@@ -232,7 +265,7 @@ class MainForm : Form
     }
 
     // Задание на сервер: упаковать шаблон и фото, отправить, показывать ход, проверка — здесь, результат — сюда.
-    async Task RunRemote(string tpl, List<string> files, int skipped)
+    async Task RunRemote(string tpl, List<Photo> files, int skipped)
     {
         if (string.IsNullOrWhiteSpace(tbServer.Text)) { MessageBox.Show("Укажите IP сервера."); return; }
         using var http = Client.Make(tbServer.Text, tbKey.Text);
@@ -249,7 +282,7 @@ class MainForm : Form
 
         lbl.Text = "Упаковка фото…";
         var opts = new JobOptions(Math.Max(0, cbMode.SelectedIndex), chkTodo.Checked, chkPics.Checked, chkReview.Checked);
-        var zip = await Task.Run(() => Client.Pack(tpl, files, opts));
+        var (zip, local) = await Task.Run(() => Client.Pack(tpl, files, opts));
         string id;
         try
         {
@@ -261,7 +294,6 @@ class MainForm : Form
         }
         finally { try { File.Delete(zip); } catch { } }
 
-        var local = files.ToDictionary(f => Path.GetFileName(f), f => f, StringComparer.OrdinalIgnoreCase);
         pb.Maximum = Math.Max(1, files.Count); pb.Value = 0;
         bool reviewed = false;
         while (true)
@@ -346,7 +378,11 @@ class MainForm : Form
         }
         catch { }
         tbTpl.Text = saved.GetValueOrDefault("tpl", "");
-        tbIn.Text = saved.GetValueOrDefault("in", "");
+        commonDir = saved.GetValueOrDefault("in", "");
+        try { chainFolders = JsonSerializer.Deserialize<Dictionary<string, string>>(saved.GetValueOrDefault("chainFolders", "{}")) ?? new(); }
+        catch { chainFolders = new(); }
+        cbFolders.SelectedIndex = saved.GetValueOrDefault("folderMode", "0") == "1" ? 1 : 0;
+        UpdateFolderUi();
         tbOut.Text = saved.GetValueOrDefault("out", "");
         chkAutoUpd.Checked = saved.GetValueOrDefault("autoUpdate", "1") == "1";
         chkReview.Checked = saved.GetValueOrDefault("review", "1") == "1";
@@ -368,7 +404,9 @@ class MainForm : Form
     void SaveSettings()
     {
         saved["tpl"] = tbTpl.Text.Trim();
-        saved["in"] = tbIn.Text.Trim();
+        saved["in"] = commonDir;
+        saved["chainFolders"] = JsonSerializer.Serialize(chainFolders);
+        saved["folderMode"] = cbFolders.SelectedIndex.ToString();
         saved["out"] = tbOut.Text.Trim();
         saved["autoUpdate"] = chkAutoUpd.Checked ? "1" : "0";
         saved["review"] = chkReview.Checked ? "1" : "0";
@@ -549,9 +587,11 @@ class MainForm : Form
     async Task Run()
     {
         string tpl = tbTpl.Text.Trim();
-        string dir = tbIn.Text.Trim();
+        bool perChain = cbFolders.SelectedIndex == 1;
+        string dir = commonDir;
         if (!File.Exists(tpl)) { MessageBox.Show("Выберите файл хаммеры.xlsx."); return; }
-        if (!Directory.Exists(dir)) { MessageBox.Show("Выберите папку с фото."); return; }
+        if (!perChain && !Directory.Exists(dir)) { MessageBox.Show("Выберите папку с фото."); return; }
+        if (perChain && !chainFolders.Values.Any(Directory.Exists)) { MessageBox.Show("Выберите папки сетей (кнопка «Папки сетей…»)."); return; }
         if (string.IsNullOrWhiteSpace(tbOut.Text)) { MessageBox.Show("Укажите, куда сохранить результат."); return; }
         if (string.Equals(Path.GetFullPath(tpl), Path.GetFullPath(tbOut.Text.Trim()), StringComparison.OrdinalIgnoreCase))
         { MessageBox.Show("Сохраняйте результат в другой файл, чтобы не затереть исходный."); return; }
@@ -562,14 +602,19 @@ class MainForm : Form
         {
             DateTime? from = chkDate.Checked ? dtp.Value.Date : null;
             lbl.Text = "Поиск фото…";
-            var jobs = await Task.Run(() => Pipeline.FindPhotos(dir, from));
-            if (jobs.Files.Count == 0)
+            var jobs = await Task.Run<(List<Photo> Photos, int Skipped)>(() =>
+            {
+                if (perChain) return Pipeline.FindPhotosByChain(chainFolders, from);
+                var (fl, sk) = Pipeline.FindPhotos(dir, from);
+                return (fl.Select(x => new Photo(x)).ToList(), sk);
+            });
+            if (jobs.Photos.Count == 0)
             {
                 MessageBox.Show($"Нет фото для обработки (пропущено старых: {jobs.Skipped}).");
                 lbl.Text = "Готов";
                 return;
             }
-            if (cbRole.SelectedIndex == 2) { await RunRemote(tpl, jobs.Files, jobs.Skipped); return; }
+            if (cbRole.SelectedIndex == 2) { await RunRemote(tpl, jobs.Photos, jobs.Skipped); return; }
 
             if (!Pipeline.Gate.Wait(0))
             {
@@ -591,9 +636,9 @@ class MainForm : Form
                     { lbl.Text = "Готов"; return; }
                 }
 
-                int total = jobs.Files.Count;
+                int total = jobs.Photos.Count;
                 pb.Maximum = total; pb.Value = 0;
-                var rec = await Pipeline.Recognize(jobs.Files, (OcrMode)Math.Max(0, cbMode.SelectedIndex), vlmModel,
+                var rec = await Pipeline.Recognize(jobs.Photos, (OcrMode)Math.Max(0, cbMode.SelectedIndex), vlmModel,
                     n => BeginInvoke(() => { pb.Value = n; lbl.Text = $"{n} / {total}"; }));
 
                 lbl.Text = "Сопоставление с Лист2…";

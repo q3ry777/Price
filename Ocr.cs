@@ -204,15 +204,16 @@ static class Ocr
             return q;
         });
 
-    async static Task<(string Key, List<Row> Rows)> Pass(Mat src, string path, string file, List<QrBox> codes, bool accurate)
+    async static Task<(string Key, List<Row> Rows)> Pass(Mat src, string path, string file, List<QrBox> codes, bool accurate, string? forced)
     {
         var words = await ReadWords(src, accurate);
-        var (key, rows) = Parsers.Auto(words, codes, file);
+        var (key, rows) = forced != null ? Parsers.Forced(forced, words, codes, file) : Parsers.Auto(words, codes, file);
         if (key == "agrotek") rows = await RefineTags(src, rows, file, accurate);
         return (key, rows);
     }
 
-    public static async Task<List<TagRow>> Recognize(string path)
+    // forced — сеть известна заранее (фото из папки этой сети): определение сети пропускается.
+    public static async Task<List<TagRow>> Recognize(string path, string? forced = null)
     {
         using var src = Cv2.ImDecode(File.ReadAllBytes(path), ImreadModes.Color);
         if (src.Empty()) throw new Exception("Не удалось открыть изображение");
@@ -220,13 +221,13 @@ static class Ocr
         var codes = await Task.Run(() => Qr.Find(path));
 
         var (key, rows) = Mode == OcrMode.AccurateAll
-            ? await Pass(src, path, file, codes, true)
-            : await Pass(src, path, file, codes, false);
+            ? await Pass(src, path, file, codes, true, forced)
+            : await Pass(src, path, file, codes, false, forced);
         if (Mode == OcrMode.AccurateForProblems && IsProblem(key, rows))
         {
             try
             {
-                var acc = await Pass(src, path, file, codes, true);
+                var acc = await Pass(src, path, file, codes, true, forced);
                 if (Quality(acc.Rows) > Quality(rows) || (key.Length == 0 && acc.Key.Length > 0)) (key, rows) = acc;
             }
             catch { /* точный проход не удался — остаётся обычный результат */ }
@@ -486,6 +487,29 @@ static class Parsers
     static readonly Regex CardRx = new(@"^(карт[еыуa]|картой|kapt[eo])[:.,]?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public static bool IsAssort(string s) => AssortRx.IsMatch(s ?? "");
+
+    // Сеть задана папкой: разбор её парсером (рукописная «АКЦИЯ» тоже получает эту сеть).
+    // Ключ — короткое имя известной сети (agrotek…), иначе заголовок столбца Лист2 — его парсер выбирается автоматически.
+    public static (string Key, List<Row> Rows) Forced(string key, List<W> words, List<QrBox> codes, string file)
+    {
+        var promo = Promo(words, file);
+        var rows = promo.Count > 0 ? promo : key switch
+        {
+            "agrotek" => OrNotFound(Agrotek(words, file), file),
+            "optovik" => OrNotFound(Optovik(words, file), file),
+            "yukidim" => OrNotFound(Yukidim(words, file), file),
+            "krasnoe" => OrNotFound(Kb(words, file), file),
+            "bristol" => OrNotFound(Bristol(words, file), file),
+            _ => AutoCore(words, codes.Where(c => !c.Linear).ToList(), file).Rows
+        };
+        return (key, Flags(words, rows));
+    }
+
+    static List<Row> Flags(List<W> words, List<Row> rows)
+    {
+        bool card = words.Any(x => CardRx.IsMatch(x.Text)) || Regex.IsMatch(JoinLines(words), @"по\s*карт[еоы]|без\s*карт[ыи]|\bкартой\b", RegexOptions.IgnoreCase);
+        return rows.Select(r => r with { Assort = r.Assort || IsAssort(r.Name), Card = card }).ToList();
+    }
 
     public static (string Key, List<Row> Rows) Auto(List<W> words, List<QrBox> codes, string file)
     {
