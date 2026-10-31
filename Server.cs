@@ -202,6 +202,27 @@ static class Server
             return;
         }
 
+        // выгрузка нейросети сервера из видеопамяти (по кнопке на клиенте)
+        if (r.Method == "POST" && parts is ["vlm", "unload"])
+        {
+            bool busy;
+            lock (JobLock) busy = job != null && job.State is "running" or "matching" or "finishing";
+            if (busy) { await SendText(s, 409, "Сервер сейчас обрабатывает задание — нейросеть нужна, выгрузка после окончания."); return; }
+            string msg;
+            try
+            {
+                int n = await Vlm.UnloadAll();
+                await Task.Delay(1500);
+                var left = await Vlm.Loaded();
+                msg = left.Count > 0 ? "Не удалось выгрузить: " + string.Join(", ", left)
+                    : n > 0 ? "Нейросеть на сервере выгружена, видеопамять освобождена" : "Нейросеть на сервере не была загружена";
+            }
+            catch { msg = "Ollama на сервере не запущена — нейросеть не занимает память"; }
+            Info?.Invoke("Сервер: " + msg + " (по запросу клиента)");
+            await SendJson(s, new { message = msg });
+            return;
+        }
+
         if (r.Method == "POST" && parts is ["job"])
         {
             if (r.BodyFile == null && r.Body.Length == 0) { await SendText(s, 400, "Пустое задание"); return; }

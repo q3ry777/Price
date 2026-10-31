@@ -168,6 +168,20 @@ class MainForm : Form
         btnVlmOff.Click += async (_, _) =>
         {
             btnVlmOff.Enabled = false;
+            // клиент — выгрузить на сервере
+            if (cbRole.SelectedIndex == 2)
+            {
+                try
+                {
+                    using var http = Client.Make(tbServer.Text, tbKey.Text);
+                    http.Timeout = TimeSpan.FromSeconds(20);
+                    var t = await Client.Text(await http.PostAsync("vlm/unload", new StringContent("")));
+                    lbl.Text = JsonDocument.Parse(t).RootElement.GetProperty("message").GetString();
+                }
+                catch (Exception ex) { lbl.Text = ex.Message.Replace("Сервер: 409 ", ""); if (!ex.Message.Contains("409")) lbl.Text = "Не удалось связаться с сервером: " + ex.Message; }
+                finally { btnVlmOff.Enabled = true; }
+                return;
+            }
             try
             {
                 int n = await Vlm.UnloadAll();
@@ -388,7 +402,8 @@ class MainForm : Form
         tbKey.Enabled = role != 0;
         btnTest.Enabled = role != 0;
         // на клиенте нейросетью управляет сервер
-        chkVlm.Enabled = cbVlm.Enabled = btnVlmOff.Enabled = role != 2;
+        chkVlm.Enabled = cbVlm.Enabled = role != 2;
+        btnVlmOff.Text = role == 2 ? "Выгрузить на сервере" : "Выгрузить нейросеть";
         if (role == 1)
         {
             if (string.IsNullOrWhiteSpace(tbKey.Text)) tbKey.Text = Random.Shared.Next(100000, 999999).ToString();
