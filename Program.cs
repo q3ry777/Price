@@ -34,7 +34,7 @@ record ChainRows(Chain Chain, List<Row> Rows);
 
 class MainForm : Form
 {
-    static readonly string SettingsPath = Path.Combine(
+    internal static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PriceTagOcr", "settings.json");
 
     readonly TextBox tbTpl = new() { Dock = DockStyle.Fill, PlaceholderText = "Файл хаммеры.xlsx" };
@@ -49,6 +49,10 @@ class MainForm : Form
     readonly CheckBox chkAutoUpd = new() { Text = "Проверять обновления при запуске", AutoSize = true, Checked = true };
     readonly CheckBox chkAutostart = new() { Text = "Запускать вместе с Windows", AutoSize = true };
     readonly CheckBox chkReview = new() { Text = "Проверять сомнительные перед сохранением", AutoSize = true, Checked = true };
+    readonly ComboBox cbRole = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 250 };
+    readonly TextBox tbServer = new() { Width = 190, PlaceholderText = "IP сервера, напр. 192.168.1.10" };
+    readonly TextBox tbKey = new() { Width = 120, PlaceholderText = "Ключ доступа" };
+    readonly Label lblSrv = new() { AutoSize = true, Margin = new Padding(6, 7, 3, 0), ForeColor = Color.DimGray };
     readonly CheckBox chkPics = new() { Text = "Фото ценников в листах результата", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
     readonly CheckBox chkTodo = new() { Text = "Лист «Доснять» (товары без цены)", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
     readonly ComboBox cbMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
@@ -65,7 +69,7 @@ class MainForm : Form
     public MainForm()
     {
         Text = $"Ценники → Excel  v{Updater.Current.ToString(3)}";
-        Size = new Size(1000, 420);
+        Size = new Size(1000, 460);
         StartPosition = FormStartPosition.CenterScreen;
 
         var dateRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
@@ -80,10 +84,21 @@ class MainForm : Form
         modeRow.Controls.Add(chkTodo);
         modeRow.Controls.Add(chkPics);
 
-        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 10, Padding = new Padding(10) };
+        cbRole.Items.AddRange(new object[] { "Обработка на этом ПК", "Сервер для других ПК", "Клиент — обработка на сервере" });
+        cbRole.SelectedIndex = 0;
+        var netRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        netRow.Controls.Add(new Label { Text = "Режим:", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
+        netRow.Controls.Add(cbRole);
+        netRow.Controls.Add(new Label { Text = "Сервер:", AutoSize = true, Margin = new Padding(12, 7, 4, 0) });
+        netRow.Controls.Add(tbServer);
+        netRow.Controls.Add(new Label { Text = "Ключ:", AutoSize = true, Margin = new Padding(12, 7, 4, 0) });
+        netRow.Controls.Add(tbKey);
+        netRow.Controls.Add(lblSrv);
+
+        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 11, Padding = new Padding(10) };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
-        foreach (var h in new[] { 34, 34, 34, 34, 34, 30, 34, 40, 24, 28 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        foreach (var h in new[] { 34, 34, 34, 34, 34, 34, 30, 34, 40, 24, 28 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         t.Controls.Add(tbTpl, 0, 0); t.Controls.Add(btnTpl, 1, 0);
         t.Controls.Add(tbIn, 0, 1); t.Controls.Add(btnIn, 1, 1);
         t.Controls.Add(tbOut, 0, 2); t.Controls.Add(btnOut, 1, 2);
@@ -91,11 +106,12 @@ class MainForm : Form
         t.Controls.Add(modeRow, 0, 4); t.SetColumnSpan(modeRow, 2);
         var optRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         optRow.Controls.Add(chkReview); optRow.Controls.Add(chkAutoUpd); optRow.Controls.Add(chkAutostart);
-        t.Controls.Add(optRow, 0, 5); t.SetColumnSpan(optRow, 2);
-        t.Controls.Add(tbToken, 0, 6); t.Controls.Add(btnUpd, 1, 6);
-        t.Controls.Add(btnStart, 0, 7); t.SetColumnSpan(btnStart, 2);
-        t.Controls.Add(pb, 0, 8); t.SetColumnSpan(pb, 2);
-        t.Controls.Add(lbl, 0, 9); t.SetColumnSpan(lbl, 2);
+        t.Controls.Add(netRow, 0, 5); t.SetColumnSpan(netRow, 2);
+        t.Controls.Add(optRow, 0, 6); t.SetColumnSpan(optRow, 2);
+        t.Controls.Add(tbToken, 0, 7); t.Controls.Add(btnUpd, 1, 7);
+        t.Controls.Add(btnStart, 0, 8); t.SetColumnSpan(btnStart, 2);
+        t.Controls.Add(pb, 0, 9); t.SetColumnSpan(pb, 2);
+        t.Controls.Add(lbl, 0, 10); t.SetColumnSpan(lbl, 2);
         Controls.Add(t);
 
         btnTpl.Click += (_, _) =>
@@ -146,7 +162,14 @@ class MainForm : Form
             }
             catch (Exception ex) { MessageBox.Show("Не удалось изменить автозапуск: " + ex.Message); }
         };
-        FormClosing += (_, _) => SaveSettings();
+        FormClosing += (_, _) => { SaveSettings(); Server.Stop(); };
+        Server.Info += msg => { if (IsHandleCreated) BeginInvoke(() => lbl.Text = msg); };
+        chkVlm.CheckedChanged += (_, _) => UpdateServerVlm();
+        cbVlm.TextChanged += (_, _) => UpdateServerVlm();
+        tbKey.TextChanged += (_, _) => Server.Key = tbKey.Text.Trim();
+        cbRole.SelectedIndexChanged += (_, _) => ApplyRole();
+        UpdateServerVlm();
+        ApplyRole();
         btnUpd.Click += async (_, _) => await CheckUpdate(false);
         Shown += async (_, _) =>
         {
@@ -174,6 +197,106 @@ class MainForm : Form
             cbVlm.Text = cur;
         }
         catch { }
+    }
+
+    // ---------- сервер / клиент ----------
+    void UpdateServerVlm() =>
+        Server.VlmModel = chkVlm.Checked ? (string.IsNullOrWhiteSpace(cbVlm.Text) ? Vlm.DefaultModel : cbVlm.Text.Trim()) : null;
+
+    void ApplyRole()
+    {
+        int role = cbRole.SelectedIndex;
+        tbServer.Enabled = role == 2;
+        tbKey.Enabled = role != 0;
+        if (role == 1)
+        {
+            if (string.IsNullOrWhiteSpace(tbKey.Text)) tbKey.Text = Random.Shared.Next(100000, 999999).ToString();
+            try
+            {
+                Server.Start(Net.DefaultPort, tbKey.Text.Trim());
+                var ips = Net.LocalIPs();
+                lblSrv.Text = "на клиенте укажите: " + (ips.Count > 0 ? string.Join(" или ", ips) : "IP этого ПК") + $" (порт {Net.DefaultPort})";
+                lbl.Text = "Сервер запущен, ждёт задания";
+            }
+            catch (Exception ex)
+            {
+                lblSrv.Text = "";
+                MessageBox.Show($"Не удалось запустить сервер на порту {Net.DefaultPort}: {ex.Message}\n\nВозможно, программа уже запущена в режиме сервера.");
+            }
+        }
+        else
+        {
+            Server.Stop();
+            lblSrv.Text = role == 2 ? "нейросеть и режим точности — как настроено на сервере" : "";
+        }
+    }
+
+    // Задание на сервер: упаковать шаблон и фото, отправить, показывать ход, проверка — здесь, результат — сюда.
+    async Task RunRemote(string tpl, List<string> files, int skipped)
+    {
+        if (string.IsNullOrWhiteSpace(tbServer.Text)) { MessageBox.Show("Укажите IP сервера."); return; }
+        using var http = Client.Make(tbServer.Text, tbKey.Text);
+        lbl.Text = $"Связь с сервером {http.BaseAddress}…";
+        try { await Client.Text(await http.GetAsync("ping")); }
+        catch (HttpRequestException ex)
+        {
+            MessageBox.Show($"Сервер не отвечает ({http.BaseAddress}): {ex.Message}\n\n" +
+                            "Проверьте, что на сервере программа запущена в режиме «Сервер для других ПК» " +
+                            $"и брандмауэр разрешает порт {Net.DefaultPort}.");
+            lbl.Text = "Готов";
+            return;
+        }
+
+        lbl.Text = "Упаковка фото…";
+        var opts = new JobOptions(Math.Max(0, cbMode.SelectedIndex), chkTodo.Checked, chkPics.Checked, chkReview.Checked);
+        var zip = await Task.Run(() => Client.Pack(tpl, files, opts));
+        string id;
+        try
+        {
+            lbl.Text = $"Отправка на сервер: {files.Count} фото, {new FileInfo(zip).Length / 1048576.0:0} МБ…";
+            await using var fs = File.OpenRead(zip);
+            var content = new StreamContent(fs);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/zip");
+            id = JsonDocument.Parse(await Client.Text(await http.PostAsync("job", content))).RootElement.GetProperty("id").GetString()!;
+        }
+        finally { try { File.Delete(zip); } catch { } }
+
+        var local = files.ToDictionary(f => Path.GetFileName(f), f => f, StringComparer.OrdinalIgnoreCase);
+        pb.Maximum = Math.Max(1, files.Count); pb.Value = 0;
+        bool reviewed = false;
+        while (true)
+        {
+            await Task.Delay(1000);
+            var st = JsonSerializer.Deserialize<JobStatus>(await Client.Text(await http.GetAsync($"job/{id}")), Net.Json)!;
+            pb.Value = Math.Min(pb.Maximum, st.Done);
+            lbl.Text = $"Сервер: {st.Done} / {st.Total} фото. {st.Message}";
+            switch (st.State)
+            {
+                case "review" when !reviewed:
+                {
+                    reviewed = true;
+                    var pack = JsonSerializer.Deserialize<ReviewPack>(await Client.Text(await http.GetAsync($"job/{id}/review")), Net.Json)!;
+                    var items = Client.ToItems(pack, local);
+                    bool ok;
+                    using (var f = new ReviewForm(items, pack.Products)) ok = f.ShowDialog(this) == DialogResult.OK;
+                    var dec = new DecisionPack(!ok, items.Select((it, i) => new Decision(i, it.UserChoice, it.UserPrice, it.Remember)).ToList());
+                    await Client.Text(await http.PostAsync($"job/{id}/decisions",
+                        new StringContent(JsonSerializer.Serialize(dec), System.Text.Encoding.UTF8, "application/json")));
+                    if (!ok) { lbl.Text = "Сохранение отменено"; return; }
+                    break;
+                }
+                case "done":
+                {
+                    var resp = await http.GetAsync($"job/{id}/result");
+                    if (!resp.IsSuccessStatusCode) await Client.Text(resp);
+                    await File.WriteAllBytesAsync(tbOut.Text.Trim(), await resp.Content.ReadAsByteArrayAsync());
+                    lbl.Text = $"Готово (на сервере): фото {files.Count}, пропущено старых: {skipped}. {st.Message}";
+                    return;
+                }
+                case "error": throw new Exception("Ошибка на сервере: " + st.Message);
+                case "cancelled": lbl.Text = "Задание отменено на сервере"; return;
+            }
+        }
     }
 
     // ---------- обновление ----------
@@ -229,6 +352,9 @@ class MainForm : Form
         chkReview.Checked = saved.GetValueOrDefault("review", "1") == "1";
         chkTodo.Checked = saved.GetValueOrDefault("todo", "1") == "1";
         chkPics.Checked = saved.GetValueOrDefault("pics", "1") == "1";
+        tbServer.Text = saved.GetValueOrDefault("server", "");
+        tbKey.Text = saved.GetValueOrDefault("key", "");
+        cbRole.SelectedIndex = int.TryParse(saved.GetValueOrDefault("role", "0"), out var rl) && rl is >= 0 and <= 2 ? rl : 0;
         cbMode.SelectedIndex = int.TryParse(saved.GetValueOrDefault("mode", "1"), out var md) && md is >= 0 and <= 2 ? md : 1;
         tbToken.Text = saved.GetValueOrDefault("token", "");
         chkVlm.Checked = saved.GetValueOrDefault("vlm", "0") == "1";
@@ -248,6 +374,9 @@ class MainForm : Form
         saved["review"] = chkReview.Checked ? "1" : "0";
         saved["todo"] = chkTodo.Checked ? "1" : "0";
         saved["pics"] = chkPics.Checked ? "1" : "0";
+        saved["server"] = tbServer.Text.Trim();
+        saved["key"] = tbKey.Text.Trim();
+        saved["role"] = cbRole.SelectedIndex.ToString();
         saved["mode"] = cbMode.SelectedIndex.ToString();
         saved["token"] = tbToken.Text.Trim();
         saved["vlm"] = chkVlm.Checked ? "1" : "0";
@@ -263,7 +392,7 @@ class MainForm : Form
     }
 
     // ---------- сети из Лист2 ----------
-    static XLWorkbook OpenShared(string path)
+    internal static XLWorkbook OpenShared(string path)
     {
         // Копируем в память: ClosedXML читает поток и после конструктора, закрывать его нельзя.
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -273,7 +402,7 @@ class MainForm : Form
         return new XLWorkbook(ms);
     }
 
-    static List<Chain> ReadChains(XLWorkbook wb)
+    internal static List<Chain> ReadChains(XLWorkbook wb)
     {
         var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
                   ?? throw new Exception("В файле нет листа «Лист2».");
@@ -294,7 +423,7 @@ class MainForm : Form
     }
 
     // Список товаров Лист2 и (если есть колонка «Код»/«Штрихкод»/«EAN») индекс код -> строка.
-    static (List<(int Row, string Name)> List, Dictionary<string, int>? Codes, int CodeCol) ReadList(XLWorkbook wb)
+    internal static (List<(int Row, string Name)> List, Dictionary<string, int>? Codes, int CodeCol) ReadList(XLWorkbook wb)
     {
         var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
                   ?? throw new Exception("В файле нет листа «Лист2».");
@@ -321,7 +450,7 @@ class MainForm : Form
     }
 
     // Цены, уже стоящие в Лист2 (в столбцах сетей) — для сравнения с другими сетями.
-    static Dictionary<(int Col, int Row), double> ReadExisting(XLWorkbook wb, List<Chain> chains, List<(int Row, string Name)> list)
+    internal static Dictionary<(int Col, int Row), double> ReadExisting(XLWorkbook wb, List<Chain> chains, List<(int Row, string Name)> list)
     {
         var ws2 = wb.Worksheets.First(w => w.Name == "Лист2");
         var res = new Dictionary<(int, int), double>();
@@ -341,7 +470,7 @@ class MainForm : Form
     }
 
     // Аномалия цены: в 2+ раза от прошлой записанной или в 2,5+ раза от других сетей — на проверку.
-    static void CheckAnomalies(List<Item> items, Dictionary<(int Col, int Row), double> existing)
+    internal static void CheckAnomalies(List<Item> items, Dictionary<(int Col, int Row), double> existing)
     {
         // нейросеть и Paddle прочитали разные цены (или ценник нашёл только Paddle) — на проверку
         foreach (var it in items.Where(i => i.Tag.Doubt && i.M.Status is "OK" or "Проверить" && i.M.ListRow > 0))
@@ -381,7 +510,7 @@ class MainForm : Form
     }
 
     // ---------- дата фото ----------
-    static DateTime PhotoDate(string path)
+    internal static DateTime PhotoDate(string path)
     {
         try
         {
@@ -397,7 +526,7 @@ class MainForm : Form
     }
 
     static readonly object LogGate = new();
-    static void LogError(string file, Exception ex)
+    internal static void LogError(string file, Exception ex)
     {
         try
         {
@@ -432,136 +561,57 @@ class MainForm : Form
         try
         {
             DateTime? from = chkDate.Checked ? dtp.Value.Date : null;
-            var exts = new[] { ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp" };
             lbl.Text = "Поиск фото…";
-            var jobs = await Task.Run(() =>
+            var jobs = await Task.Run(() => Pipeline.FindPhotos(dir, from));
+            if (jobs.Files.Count == 0)
             {
-                var list = new List<string>();
-                int skipped = 0;
-                var files = Directory.EnumerateFiles(dir)
-                    .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
-                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase);
-                foreach (var f in files)
-                {
-                    if (from is DateTime d && PhotoDate(f) < d) { skipped++; continue; }
-                    list.Add(f);
-                }
-                return (list, skipped);
-            });
-            if (jobs.list.Count == 0)
-            {
-                MessageBox.Show($"Нет фото для обработки (пропущено старых: {jobs.skipped}).");
+                MessageBox.Show($"Нет фото для обработки (пропущено старых: {jobs.Skipped}).");
                 lbl.Text = "Готов";
                 return;
             }
+            if (cbRole.SelectedIndex == 2) { await RunRemote(tpl, jobs.Files, jobs.Skipped); return; }
 
-            // нейросеть: проверяем, что Ollama запущена и модель скачана; иначе — предложить продолжить без неё
-            string? vlmModel = null;
-            if (chkVlm.Checked)
+            if (!Pipeline.Gate.Wait(0))
             {
-                string model = string.IsNullOrWhiteSpace(cbVlm.Text) ? Vlm.DefaultModel : cbVlm.Text.Trim();
-                lbl.Text = "Загрузка нейросети…";
-                var problem = await Vlm.Check(model);
-                if (problem == null)
-                {
-                    try { await Vlm.Warmup(model); vlmModel = model; }
-                    catch (Exception ex) { problem = "Модель не загрузилась: " + ex.Message; }
-                }
-                if (problem != null &&
-                    MessageBox.Show($"Нейросеть недоступна.\n{problem}\n\nПродолжить без неё?", "Нейросеть",
-                                    MessageBoxButtons.YesNo) != DialogResult.Yes)
-                { lbl.Text = "Готов"; return; }
+                MessageBox.Show("Сейчас идёт обработка задания с другого компьютера. Подождите, пока оно закончится.");
+                return;
             }
-            int vlmFails = 0, vlmDone = 0;
-
-            Ocr.Mode = (OcrMode)Math.Max(0, cbMode.SelectedIndex);
-            pb.Maximum = jobs.list.Count; pb.Value = 0;
-            var results = new List<TagRow>[jobs.list.Count];
-            int done = 0;
-            await Parallel.ForEachAsync(
-                Enumerable.Range(0, jobs.list.Count),
-                new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount - 1) },
-                async (i, ct) =>
-                {
-                    var f = jobs.list[i];
-                    try { results[i] = await Ocr.Recognize(f); }
-                    catch (Exception ex)
-                    {
-                        var root = ex.GetBaseException();
-                        LogError(f, ex);
-                        results[i] = new List<TagRow> { new("", new Row(Path.GetFileName(f), $"ОШИБКА: {root.GetType().Name}: {root.Message}", null, "")) };
-                    }
-                    // нейросеть читает фото целиком; при сбое остаётся результат Paddle, после 3 сбоев подряд — отключается
-                    if (vlmModel != null && Volatile.Read(ref vlmFails) < 3)
-                    {
-                        try
-                        {
-                            var tags = await Vlm.ReadPhoto(vlmModel, f);
-                            results[i] = Vlm.Merge(results[i], tags, Path.GetFileName(f), f);
-                            Interlocked.Exchange(ref vlmFails, 0);
-                            Interlocked.Increment(ref vlmDone);
-                        }
-                        catch (Exception ex) { LogError(f + " (нейросеть)", ex); Interlocked.Increment(ref vlmFails); }
-                    }
-                    int n = Interlocked.Increment(ref done);
-                    BeginInvoke(() => { pb.Value = n; lbl.Text = $"{n} / {jobs.list.Count}"; });
-                });
-
-            var all = results.SelectMany(r => r).ToList();
-            string summary = "";
-            lbl.Text = "Сопоставление с Лист2…";
-            XLWorkbook? wb = null;
             try
             {
-                List<ChainRows> perChain = null!;
-                List<(int Row, string Name)> list = null!;
-                List<Item> items = null!;
-                List<Chain> chainsAll = null!;
-                int codeCol = 0;
-                bool todo = chkTodo.Checked;
-                Thumbs.On = chkPics.Checked;
-                await Task.Run(() =>
+                // нейросеть: проверяем, что Ollama запущена и модель скачана; иначе — предложить продолжить без неё
+                string? vlmModel = null;
+                if (chkVlm.Checked)
                 {
-                    wb = OpenShared(tpl);
-                    var chains = ReadChains(wb);
-                    bool Belongs(TagRow t, Chain c) => t.Key.Length > 0 && c.Name.Contains(t.Key, StringComparison.OrdinalIgnoreCase);
-                    perChain = chains
-                        .Select(c => new ChainRows(c, all.Where(t => Belongs(t, c)).Select(t => t.Row).ToList()))
-                        .Where(cr => cr.Rows.Count > 0).ToList();
-                    var unknown = all.Where(t => !chains.Any(c => Belongs(t, c))).Select(t => t.Row).ToList();
-                    if (unknown.Count > 0) perChain.Add(new ChainRows(new Chain("Сеть не определена", 0), unknown));
-                    var (l, codes, cc) = ReadList(wb);
-                    list = l;
-                    codeCol = cc;
-                    chainsAll = chains;
-                    items = MatchAll(perChain, list, codes);
-                    CheckAnomalies(items, ReadExisting(wb, chains, list));
-                });
+                    string model = string.IsNullOrWhiteSpace(cbVlm.Text) ? Vlm.DefaultModel : cbVlm.Text.Trim();
+                    lbl.Text = "Загрузка нейросети…";
+                    var problem = await Pipeline.PrepareVlm(model);
+                    if (problem == null) vlmModel = model;
+                    else if (MessageBox.Show($"Нейросеть недоступна.\n{problem}\n\nПродолжить без неё?", "Нейросеть",
+                                             MessageBoxButtons.YesNo) != DialogResult.Yes)
+                    { lbl.Text = "Готов"; return; }
+                }
 
-                var toReview = items.Where(NeedsReview).ToList();
+                int total = jobs.Files.Count;
+                pb.Maximum = total; pb.Value = 0;
+                var rec = await Pipeline.Recognize(jobs.Files, (OcrMode)Math.Max(0, cbMode.SelectedIndex), vlmModel,
+                    n => BeginInvoke(() => { pb.Value = n; lbl.Text = $"{n} / {total}"; }));
+
+                lbl.Text = "Сопоставление с Лист2…";
+                bool todo = chkTodo.Checked, pics = chkPics.Checked;
+                string outPath = tbOut.Text.Trim();
+                using var prep = await Task.Run(() => Pipeline.Prepare(tpl, rec.All));
+                var toReview = Pipeline.ReviewList(prep);
                 if (chkReview.Checked && toReview.Count > 0)
                 {
                     lbl.Text = $"Проверка: {toReview.Count} ценников";
-                    using var f = new ReviewForm(toReview, list.Select(x => x.Name).ToList());
+                    using var f = new ReviewForm(toReview, prep.List.Select(x => x.Name).ToList());
                     if (f.ShowDialog(this) != DialogResult.OK) { lbl.Text = "Сохранение отменено"; return; }
                 }
-                ApplyDecisions(items, list);
-                Dict.Save();
-
                 lbl.Text = "Сохранение…";
-                await Task.Run(() =>
-                {
-                    WriteRaw(wb!, perChain);
-                    summary = WriteResults(wb!, items, codeCol, todo ? chainsAll : null, list);
-                    wb!.SaveAs(tbOut.Text.Trim());
-                });
-                History.Save();
+                var summary = await Task.Run(() => Pipeline.Finish(prep, todo, pics, outPath));
+                lbl.Text = $"Готово: фото {total}, пропущено старых: {jobs.Skipped}. {summary}{Pipeline.VlmInfo(vlmModel, rec)}";
             }
-            finally { wb?.Dispose(); }
-            string vlmInfo = vlmModel == null ? "" : vlmFails >= 3
-                ? $" Нейросеть отключилась после сбоев (прочитано {vlmDone} фото), подробности в error.log."
-                : $" Нейросеть: {vlmDone} фото.";
-            lbl.Text = $"Готово: фото {jobs.list.Count}, пропущено старых: {jobs.skipped}. {summary}{vlmInfo}";
+            finally { Pipeline.Gate.Release(); }
         }
         catch (Exception ex) { ShowError(ex); }
         finally { btnStart.Enabled = true; }
@@ -586,7 +636,7 @@ class MainForm : Form
         ws.Row(1).Style.Font.Bold = true;
     }
 
-    static void WriteRaw(XLWorkbook wb, List<ChainRows> perChain)
+    internal static void WriteRaw(XLWorkbook wb, List<ChainRows> perChain)
     {
         var ws = wb.AddWorksheet(Unique(wb, "Ценники"));
         Header(ws, "Сеть", "Наименование", "Цена", "Код", "Файл");
@@ -605,7 +655,7 @@ class MainForm : Form
         SetWidths(ws, 18, 60, 10, 16, Thumbs.On ? 33 : 22);
     }
 
-    static List<Item> MatchAll(List<ChainRows> perChain, List<(int Row, string Name)> list, Dictionary<string, int>? codes)
+    internal static List<Item> MatchAll(List<ChainRows> perChain, List<(int Row, string Name)> list, Dictionary<string, int>? codes)
     {
         var items = new List<Item>();
         foreach (var cr in perChain)
@@ -624,11 +674,11 @@ class MainForm : Form
     }
 
     // В окно проверки: всё, что не найдено уверенно, если есть цена и известна сеть (кроме «не записывать» из справочника).
-    static bool NeedsReview(Item it) =>
+    internal static bool NeedsReview(Item it) =>
         it.Chain.Col > 0 && it.Tag.Price != null && it.M.Status is not ("OK" or "Ассортимент")
         && (it.M.Source is not ("справочник" or "код") || it.Anomaly);
 
-    static void ApplyDecisions(List<Item> items, List<(int Row, string Name)> list)
+    internal static void ApplyDecisions(List<Item> items, List<(int Row, string Name)> list)
     {
         foreach (var it in items.Where(i => i.UserChoice != null))
         {
@@ -658,7 +708,7 @@ class MainForm : Form
         }
     }
 
-    static string WriteResults(XLWorkbook wb, List<Item> items, int codeCol, List<Chain>? todoChains, List<(int Row, string Name)> list)
+    internal static string WriteResults(XLWorkbook wb, List<Item> items, int codeCol, List<Chain>? todoChains, List<(int Row, string Name)> list)
     {
         var ws2 = wb.Worksheets.First(w => w.Name == "Лист2");
         var wm = wb.AddWorksheet(Unique(wb, "Сопоставление"));
