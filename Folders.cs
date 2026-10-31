@@ -8,19 +8,21 @@ sealed class ChainFoldersForm : Form
     {
         Text = "Папки с фото по сетям";
         Icon = AppIcon.Get();
+        float k = DeviceDpi / 96f;
+        int S(int v) => (int)Math.Round(v * k);
         StartPosition = FormStartPosition.CenterParent;
-        Size = new Size(820, Math.Min(700, 150 + chains.Count * 36));
+        Size = new Size(S(820), Math.Min(Screen.PrimaryScreen!.WorkingArea.Height - S(40), S(150 + chains.Count * 40)));
         MinimizeBox = MaximizeBox = false;
 
         var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, Padding = new Padding(10), AutoScroll = true };
-        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(180)));
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
-        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(90)));
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(40)));
         int r = 0;
         foreach (var c in chains)
         {
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            t.RowStyles.Add(new RowStyle(SizeType.Absolute, S(36)));
             var tb = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "папка не выбрана — сеть пропускается",
                                    Text = current.GetValueOrDefault(c, "") };
             var pick = new Button { Text = "Папка…", Dock = DockStyle.Fill };
@@ -37,9 +39,9 @@ sealed class ChainFoldersForm : Form
             r++;
         }
 
-        var ok = new Button { Text = "Готово", DialogResult = DialogResult.OK, Width = 110 };
-        var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, Width = 110 };
-        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 44, Padding = new Padding(8) };
+        var ok = new Button { Text = "Готово", DialogResult = DialogResult.OK, AutoSize = true, MinimumSize = new Size(S(110), 0) };
+        var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(S(110), 0) };
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = S(48), Padding = new Padding(S(8)) };
         bottom.Controls.Add(cancel); bottom.Controls.Add(ok);
         Controls.Add(t);
         Controls.Add(bottom);

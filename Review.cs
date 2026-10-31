@@ -46,7 +46,11 @@ sealed class ReviewForm : Form
         this.products = products.Select(Matcher.Clean).Where(x => x.Length > 0).Distinct().OrderBy(x => x).ToList();
         Text = $"Проверка ценников: {items.Count}";
         Icon = AppIcon.Get();
-        Size = new Size(1200, 760);
+        float k = DeviceDpi / 96f;
+        int S(int v) => (int)Math.Round(v * k);
+        var wa = Screen.PrimaryScreen!.WorkingArea;
+        Size = new Size(Math.Min(S(1200), wa.Width - 20), Math.Min(S(760), wa.Height - 20));
+        tbPrice.Width = S(110);
         StartPosition = FormStartPosition.CenterParent;
         KeyPreview = true;
 
@@ -65,11 +69,11 @@ sealed class ReviewForm : Form
 
         var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
         right.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
-        right.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
-        right.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        right.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        right.RowStyles.Add(new RowStyle(SizeType.Absolute, S(64)));
+        right.RowStyles.Add(new RowStyle(SizeType.Absolute, S(34)));
+        right.RowStyles.Add(new RowStyle(SizeType.Absolute, S(30)));
         right.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
-        right.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        right.RowStyles.Add(new RowStyle(SizeType.Absolute, S(40)));
         right.Controls.Add(pic, 0, 0);
         right.Controls.Add(lblInfo, 0, 1);
         right.Controls.Add(priceRow, 0, 2);
@@ -81,7 +85,7 @@ sealed class ReviewForm : Form
         split.Panel1.Controls.Add(lst);
         split.Panel2.Controls.Add(right);
 
-        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(6) };
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = S(48), FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(6) };
         bottom.Controls.Add(btnSave);
         bottom.Controls.Add(btnCancel);
         bottom.Controls.Add(new Label
@@ -109,7 +113,7 @@ sealed class ReviewForm : Form
         Shown += (_, _) =>
         {
             // ширину разделителя можно задать только когда окно уже получило размер
-            try { split.SplitterDistance = Math.Min(470, Math.Max(200, split.Width / 2 - 100)); } catch { }
+            try { split.SplitterDistance = Math.Min(S(470), Math.Max(S(200), split.Width / 2 - S(100))); } catch { }
             if (items.Count > 0) lst.SelectedIndex = 0;
         };
         FormClosed += (_, _) => img?.Dispose();

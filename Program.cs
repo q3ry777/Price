@@ -132,56 +132,8 @@ class MainForm : Form
         if (startHidden) { ShowInTaskbar = false; WindowState = FormWindowState.Minimized; }
         Load += (_, _) => { if (this.startHidden) BeginInvoke(() => { Hide(); WindowState = FormWindowState.Normal; }); };
         Text = $"Ценники → Excel  v{Updater.Current.ToString(3)}";
-        Size = new Size(1000, 460);
         StartPosition = FormStartPosition.CenterScreen;
-
-        var dateRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        dateRow.Controls.Add(chkDate); dateRow.Controls.Add(dtp);
-        dateRow.Controls.Add(chkVlm); dateRow.Controls.Add(cbVlm); dateRow.Controls.Add(btnVlmOff);
-
-        cbMode.Items.AddRange(new object[] { "Обычное распознавание", "Точный режим — только для проблемных фото", "Точный режим — для всех фото (медленно)" });
-        cbMode.SelectedIndex = 1;
-        var modeRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        modeRow.Controls.Add(new Label { Text = "Распознавание:", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
-        modeRow.Controls.Add(cbMode);
-        modeRow.Controls.Add(chkTodo);
-        modeRow.Controls.Add(chkPics);
-
-        cbRole.Items.AddRange(new object[] { "Обработка на этом ПК", "Сервер для других ПК", "Клиент — обработка на сервере" });
-        cbRole.SelectedIndex = 0;
-        var netRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        netRow.Controls.Add(new Label { Text = "Режим:", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
-        netRow.Controls.Add(cbRole);
-        netRow.Controls.Add(new Label { Text = "Сервер:", AutoSize = true, Margin = new Padding(12, 7, 4, 0) });
-        netRow.Controls.Add(tbServer);
-        netRow.Controls.Add(new Label { Text = "Ключ:", AutoSize = true, Margin = new Padding(12, 7, 4, 0) });
-        netRow.Controls.Add(tbKey);
-        netRow.Controls.Add(lblSrv);
-
-        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 11, Padding = new Padding(10) };
-        t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
-        foreach (var h in new[] { 34, 34, 34, 34, 34, 34, 30, 34, 40, 24, 28 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
-        t.Controls.Add(tbTpl, 0, 0); t.Controls.Add(btnTpl, 1, 0);
-        cbFolders.Items.AddRange(new object[] { "Одна папка для всех сетей", "Отдельная папка для каждой сети" });
-        cbFolders.SelectedIndex = 0;
-        var inRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
-        inRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
-        inRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        inRow.Controls.Add(cbFolders, 0, 0); inRow.Controls.Add(tbIn, 1, 0);
-        t.Controls.Add(inRow, 0, 1); t.Controls.Add(btnIn, 1, 1);
-        t.Controls.Add(tbOut, 0, 2); t.Controls.Add(btnOut, 1, 2);
-        t.Controls.Add(dateRow, 0, 3); t.SetColumnSpan(dateRow, 2);
-        t.Controls.Add(modeRow, 0, 4); t.SetColumnSpan(modeRow, 2);
-        var optRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        optRow.Controls.Add(chkReview); optRow.Controls.Add(chkAutoUpd); optRow.Controls.Add(chkAutostart);
-        t.Controls.Add(netRow, 0, 5); t.SetColumnSpan(netRow, 2);
-        t.Controls.Add(optRow, 0, 6); t.SetColumnSpan(optRow, 2);
-        t.Controls.Add(tbToken, 0, 7); t.Controls.Add(btnUpd, 1, 7);
-        t.Controls.Add(btnStart, 0, 8); t.SetColumnSpan(btnStart, 2);
-        t.Controls.Add(pb, 0, 9); t.SetColumnSpan(pb, 2);
-        t.Controls.Add(lbl, 0, 10); t.SetColumnSpan(lbl, 2);
-        Controls.Add(t);
+        BuildLayout();
 
         btnTpl.Click += (_, _) =>
         {
@@ -304,6 +256,93 @@ class MainForm : Form
             cbVlm.Text = cur;
         }
         catch { }
+    }
+
+    // ---------- разметка окна ----------
+    // Всё на автоподборе размеров, ширины пересчитываются под масштаб экрана (125–200%),
+    // окно фиксированного размера ровно под содержимое.
+    void BuildLayout()
+    {
+        float k = DeviceDpi / 96f;
+        int S(int v) => (int)Math.Round(v * k);
+        SuspendLayout();
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Padding = new Padding(S(8));
+
+        Label L(string t) => new() { Text = t, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(3), S(4), S(6), S(4)) };
+        FlowLayoutPanel Row(params Control[] cs)
+        {
+            var f = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, Anchor = AnchorStyles.Left };
+            foreach (var c in cs) { if (c.Anchor == (AnchorStyles.Top | AnchorStyles.Left)) c.Anchor = AnchorStyles.Left; f.Controls.Add(c); }
+            return f;
+        }
+        TableLayoutPanel Grid(int cols) => new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = cols, Margin = Padding.Empty };
+        GroupBox Box(string title, Control inner)
+        {
+            var g = new GroupBox { Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
+                                   Padding = new Padding(S(8), S(4), S(8), S(6)), Margin = new Padding(0, 0, 0, S(6)) };
+            inner.Location = new Point(S(8), S(20));
+            g.Controls.Add(inner);
+            return g;
+        }
+        void Fix(Control c, int w) { c.Dock = DockStyle.None; c.Width = S(w); c.Anchor = AnchorStyles.Left; c.Margin = new Padding(S(3)); }
+        void Btn(Button b) { b.Dock = DockStyle.None; b.AutoSize = true; b.MinimumSize = new Size(S(130), 0); b.Anchor = AnchorStyles.Left; b.Margin = new Padding(S(3)); }
+
+        const int field = 560;
+        Fix(tbTpl, field); Fix(tbOut, field); Fix(cbFolders, 220); Fix(tbIn, field - 226);
+        Btn(btnTpl); Btn(btnIn); Btn(btnOut); Btn(btnUpd);
+        btnTpl.Text = "Выбрать…"; btnOut.Text = "Выбрать…";
+        Fix(dtp, 120); Fix(cbMode, 330); Fix(cbVlm, 230); Fix(cbRole, 250); Fix(tbServer, 150); Fix(tbKey, 90); Fix(tbToken, field);
+        btnVlmOff.AutoSize = true; btnVlmOff.Margin = new Padding(S(3));
+        lblSrv.MaximumSize = new Size(S(760), 0); lblSrv.Margin = new Padding(S(3));
+
+        cbFolders.Items.AddRange(new object[] { "Одна папка для всех сетей", "Отдельная папка для каждой сети" });
+        cbFolders.SelectedIndex = 0;
+        cbMode.Items.AddRange(new object[] { "Обычное распознавание", "Точный режим — только для проблемных фото", "Точный режим — для всех фото (медленно)" });
+        cbMode.SelectedIndex = 1;
+        cbRole.Items.AddRange(new object[] { "Обработка на этом ПК", "Сервер для других ПК", "Клиент — обработка на сервере" });
+        cbRole.SelectedIndex = 0;
+
+        var files = Grid(3);
+        files.Controls.Add(L("Шаблон:"), 0, 0); files.Controls.Add(tbTpl, 1, 0); files.Controls.Add(btnTpl, 2, 0);
+        files.Controls.Add(L("Фото:"), 0, 1); files.Controls.Add(Row(cbFolders, tbIn), 1, 1); files.Controls.Add(btnIn, 2, 1);
+        files.Controls.Add(L("Результат:"), 0, 2); files.Controls.Add(tbOut, 1, 2); files.Controls.Add(btnOut, 2, 2);
+        files.Controls.Add(Row(chkDate, dtp), 1, 3);
+
+        var rec = Grid(2);
+        rec.Controls.Add(L("Точность:"), 0, 0); rec.Controls.Add(cbMode, 1, 0);
+        chkVlm.Margin = new Padding(S(3), S(4), S(6), S(4)); chkVlm.Anchor = AnchorStyles.Left;
+        rec.Controls.Add(chkVlm, 0, 1); rec.Controls.Add(Row(cbVlm, btnVlmOff), 1, 1);
+        var opts = Row(chkReview, chkTodo, chkPics);
+        rec.Controls.Add(opts, 0, 2); rec.SetColumnSpan(opts, 2);
+
+        var net = Grid(2);
+        net.Controls.Add(L("Режим:"), 0, 0);
+        net.Controls.Add(Row(cbRole, L("Сервер:"), tbServer, L("Ключ:"), tbKey), 1, 0);
+        net.Controls.Add(lblSrv, 1, 1);
+
+        var app = Grid(1);
+        app.Controls.Add(Row(chkAutoUpd, chkAutostart), 0, 0);
+        app.Controls.Add(Row(tbToken, btnUpd), 0, 1);
+
+        btnStart.Dock = DockStyle.Fill; btnStart.Height = S(40); btnStart.Margin = new Padding(0, S(2), 0, S(6));
+        btnStart.Font = new Font(Font.FontFamily, Font.Size + 1.5f, FontStyle.Bold);
+        pb.Dock = DockStyle.Fill; pb.Height = S(16); pb.Margin = new Padding(0, 0, 0, S(4));
+        lbl.Dock = DockStyle.Fill; lbl.AutoSize = false; lbl.Height = S(40); lbl.TextAlign = ContentAlignment.TopLeft; lbl.Margin = Padding.Empty;
+
+        var root = Grid(1);
+        root.Controls.Add(Box("Файлы", files), 0, 0);
+        root.Controls.Add(Box("Распознавание", rec), 0, 1);
+        root.Controls.Add(Box("Работа в сети", net), 0, 2);
+        root.Controls.Add(Box("Программа", app), 0, 3);
+        root.Controls.Add(btnStart, 0, 4);
+        root.Controls.Add(pb, 0, 5);
+        root.Controls.Add(lbl, 0, 6);
+        Controls.Add(root);
+        ResumeLayout(true);
     }
 
     // ---------- папки с фото ----------
