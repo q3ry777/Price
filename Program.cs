@@ -609,13 +609,42 @@ class MainForm : Form
         var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
                   ?? throw new Exception("В файле нет листа «Лист2».");
         var res = new List<Chain>();
+        var lay = DetectLayout(ws2);
         int lastCol = ws2.Row(1).LastCellUsed()?.Address.ColumnNumber ?? 2;
-        for (int c = 3; c <= lastCol; c++)
+        for (int c = lay.NameCol + 1; c <= lastCol; c++)
         {
+            if (c == lay.BarcodeCol) continue;
             var name = ws2.Cell(1, c).GetString().Trim();
-            if (name.Length > 0 && !IsCodeHeader(name)) res.Add(new Chain(name, c));
+            if (name.Length > 0 && !IsCodeHeader(name) && !IsMetaHeader(name)) res.Add(new Chain(name, c));
         }
         return res;
+    }
+
+    // Раскладка Лист2: где штрихкоды и где наименования.
+    // Сейчас: A — ШК, B — наименование, дальше сети. Старые шаблоны (A — наименование) тоже понимаются:
+    // столбец A считается штрихкодами, если так подписан или в нём в основном длинные числа.
+    internal record SheetLayout(int NameCol, int BarcodeCol);
+
+    internal static SheetLayout DetectLayout(IXLWorksheet ws2)
+    {
+        if (IsCodeHeader(ws2.Cell(1, 1).GetString())) return new(2, 1);
+        int last = Math.Min(ws2.LastRowUsed()?.RowNumber() ?? 1, 400), digits = 0, words = 0;
+        for (int r = 2; r <= last; r++)
+        {
+            var v = Regex.Replace(ws2.Cell(r, 1).GetString(), @"[\s,;]+", "");
+            if (v.Length == 0) continue;
+            if (Regex.IsMatch(v, @"^\d{6,14}$")) digits++;
+            else if (Regex.Matches(v, @"[А-Яа-яЁёA-Za-z]").Count >= 3) words++;
+        }
+        return digits >= words && digits > 0 ? new(2, 1) : new(1, 0);
+    }
+
+    // Служебные заголовки, которые не являются сетями.
+    static bool IsMetaHeader(string h)
+    {
+        var l = h.ToLowerInvariant();
+        return l.Contains("наимен") || l.Contains("назван") || l.Contains("товар") || l.Contains("категор")
+               || l.Contains("групп") || l.Contains("раздел");
     }
 
     static bool IsCodeHeader(string h)
@@ -631,18 +660,21 @@ class MainForm : Form
         var ws2 = wb.Worksheets.FirstOrDefault(w => w.Name == "Лист2")
                   ?? throw new Exception("В файле нет листа «Лист2».");
         int last = ws2.LastRowUsed()?.RowNumber() ?? 1;
+        var lay = DetectLayout(ws2);
         var list = new List<(int Row, string Name)>();
         for (int r = 2; r <= last; r++)
         {
-            var n = ws2.Cell(r, 1).GetString();
+            var n = ws2.Cell(r, lay.NameCol).GetString();
             if (!string.IsNullOrWhiteSpace(n)) list.Add((r, n));
         }
         int lastCol = ws2.Row(1).LastCellUsed()?.Address.ColumnNumber ?? 1;
         Dictionary<string, int>? codes = null;
-        int codeCol = 0;
-        for (int c = 2; c <= lastCol; c++)
+        // столбец штрихкодов (A) — главный: туда же дописываются новые ШК; плюс любые столбцы с заголовком «Код/ШК/EAN…»
+        int codeCol = lay.BarcodeCol;
+        var codeCols = Enumerable.Range(1, Math.Max(lastCol, lay.BarcodeCol))
+            .Where(c => c != lay.NameCol && (c == lay.BarcodeCol || IsCodeHeader(ws2.Cell(1, c).GetString())));
+        foreach (int c in codeCols)
         {
-            if (!IsCodeHeader(ws2.Cell(1, c).GetString())) continue;
             if (codeCol == 0) codeCol = c;
             codes ??= new Dictionary<string, int>();
             foreach (var (row, _) in list)
