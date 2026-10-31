@@ -366,6 +366,8 @@ class MainForm : Form
         tray.Text = role == 1 ? "Ценники → Excel — сервер" : "Ценники → Excel";
         tbServer.Enabled = role == 2;
         tbKey.Enabled = role != 0;
+        // на клиенте нейросетью управляет сервер
+        chkVlm.Enabled = cbVlm.Enabled = btnVlmOff.Enabled = role != 2;
         if (role == 1)
         {
             if (string.IsNullOrWhiteSpace(tbKey.Text)) tbKey.Text = Random.Shared.Next(100000, 999999).ToString();
@@ -385,7 +387,7 @@ class MainForm : Form
         else
         {
             Server.Stop();
-            lblSrv.Text = role == 2 ? "нейросеть и режим точности — как настроено на сервере" : "";
+            lblSrv.Text = role == 2 ? "Нейросеть — по настройкам сервера. Точность, проверка, «Доснять» и фото в листах — по галкам на этом ПК." : "";
         }
     }
 
