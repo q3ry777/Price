@@ -192,7 +192,15 @@ static class Server
 
         var parts = r.Path.Split('?')[0].Trim('/').Split('/');
         if (r.Method == "GET" && parts is ["ping"])
-        { await SendJson(s, new { ok = true, version = Updater.Current.ToString(3), vlm = VlmModel ?? "" }); return; }
+        {
+            ServerJob? cj;
+            lock (JobLock) cj = job;
+            bool busy = cj != null && cj.State is "running" or "matching" or "finishing" or "review";
+            await SendJson(s, new { ok = true, version = Updater.Current.ToString(3), vlm = VlmModel ?? "",
+                                    busy, state = busy ? cj!.State : "", done = cj?.Done ?? 0, total = cj?.Total ?? 0,
+                                    host = Environment.MachineName });
+            return;
+        }
 
         if (r.Method == "POST" && parts is ["job"])
         {
@@ -334,6 +342,43 @@ static class Server
 // ---------- клиент ----------
 static class Client
 {
+    // Проверка связи: что ответил сервер или почему не ответил — понятным текстом.
+    public static async Task<(bool Ok, string Text)> Test(string server, string key)
+    {
+        if (string.IsNullOrWhiteSpace(server)) return (false, "Укажите IP сервера.");
+        HttpClient http;
+        try { http = Make(server, key); } catch { return (false, "Неверный адрес сервера: " + server); }
+        using (http)
+        {
+            http.Timeout = TimeSpan.FromSeconds(6);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var r = await http.GetAsync("ping");
+                if (r.StatusCode == HttpStatusCode.Unauthorized) return (false, $"Сервер {http.BaseAddress} отвечает, но ключ неверный.");
+                var t = await Text(r);
+                var j = JsonDocument.Parse(t).RootElement;
+                string vlm = j.TryGetProperty("vlm", out var v) && v.GetString() is { Length: > 0 } vs ? vs : "выключена";
+                string host = j.TryGetProperty("host", out var h) ? h.GetString() ?? "" : "";
+                string ver = j.TryGetProperty("version", out var vv) ? vv.GetString() ?? "" : "";
+                bool busy = j.TryGetProperty("busy", out var b) && b.GetBoolean();
+                string state = busy ? $"занят: {j.GetProperty("done").GetInt32()}/{j.GetProperty("total").GetInt32()} фото" : "свободен";
+                string warn = ver.Length > 0 && ver != Updater.Current.ToString(3) ? $"\nВерсии отличаются: сервер {ver}, здесь {Updater.Current.ToString(3)} — лучше обновить оба." : "";
+                return (true, $"Связь есть ({sw.ElapsedMilliseconds} мс). Сервер {host}, версия {ver}, {state}.\nНейросеть на сервере: {vlm}.{warn}");
+            }
+            catch (TaskCanceledException)
+            {
+                return (false, $"Сервер {http.BaseAddress} не ответил за 6 секунд.\nПроверьте IP, что на сервере выбран режим «Сервер для других ПК» и брандмауэр разрешает порт {Net.DefaultPort}.");
+            }
+            catch (HttpRequestException ex)
+            {
+                return (false, $"Не удалось подключиться к {http.BaseAddress}: {ex.Message}\n" +
+                               $"Проверьте IP, что программа на сервере запущена в режиме «Сервер для других ПК» и брандмауэр разрешает порт {Net.DefaultPort}.");
+            }
+            catch (Exception ex) { return (false, "Ошибка проверки: " + ex.Message); }
+        }
+    }
+
     public static HttpClient Make(string server, string key)
     {
         var s = server.Trim();

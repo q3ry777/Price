@@ -85,6 +85,7 @@ class MainForm : Form
     readonly ComboBox cbRole = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 250 };
     readonly TextBox tbServer = new() { Width = 190, PlaceholderText = "IP сервера, напр. 192.168.1.10" };
     readonly TextBox tbKey = new() { Width = 120, PlaceholderText = "Ключ доступа" };
+    readonly Button btnTest = new() { Text = "Проверить связь" };
     readonly Label lblSrv = new() { AutoSize = true, Margin = new Padding(6, 7, 3, 0), ForeColor = Color.DimGray };
     readonly CheckBox chkPics = new() { Text = "Фото ценников в листах результата", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
     readonly CheckBox chkTodo = new() { Text = "Лист «Доснять» (товары без цены)", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
@@ -227,6 +228,24 @@ class MainForm : Form
         cbVlm.TextChanged += (_, _) => UpdateServerVlm();
         tbKey.TextChanged += (_, _) => Server.Key = tbKey.Text.Trim();
         cbRole.SelectedIndexChanged += (_, _) => ApplyRole();
+        btnTest.Click += async (_, _) =>
+        {
+            btnTest.Enabled = false;
+            try
+            {
+                // сервер проверяет сам себя (порт открыт и ключ верный); клиент — связь с сервером по сети
+                bool self = cbRole.SelectedIndex == 1;
+                if (self && !Server.Running) { MessageBox.Show("Сервер не запущен. Выберите режим «Сервер для других ПК»."); return; }
+                lbl.Text = "Проверка связи…";
+                var (ok, text) = await Client.Test(self ? "127.0.0.1" : tbServer.Text, tbKey.Text);
+                if (self && ok) text = "Сервер работает и принимает задания.\nНа клиенте укажите: " +
+                                       string.Join(" или ", Net.LocalIPs()) + $" (порт {Net.DefaultPort}) и ключ {tbKey.Text.Trim()}.\n" +
+                                       "Если клиент всё равно не подключается — проверьте брандмауэр на этом ПК.";
+                lbl.Text = ok ? "Связь с сервером есть" : "Нет связи с сервером";
+                MessageBox.Show(this, text, "Проверка связи", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            }
+            finally { btnTest.Enabled = cbRole.SelectedIndex != 0; }
+        };
         UpdateServerVlm();
         ApplyRole();
         btnUpd.Click += async (_, _) => await CheckUpdate(false);
@@ -321,7 +340,8 @@ class MainForm : Form
 
         var net = Grid(2);
         net.Controls.Add(L("Режим:"), 0, 0);
-        net.Controls.Add(Row(cbRole, L("Сервер:"), tbServer, L("Ключ:"), tbKey), 1, 0);
+        btnTest.AutoSize = true; btnTest.Margin = new Padding(S(6), S(3), S(3), S(3));
+        net.Controls.Add(Row(cbRole, L("Сервер:"), tbServer, L("Ключ:"), tbKey, btnTest), 1, 0);
         net.Controls.Add(lblSrv, 1, 1);
 
         var app = Grid(1);
@@ -366,6 +386,7 @@ class MainForm : Form
         tray.Text = role == 1 ? "Ценники → Excel — сервер" : "Ценники → Excel";
         tbServer.Enabled = role == 2;
         tbKey.Enabled = role != 0;
+        btnTest.Enabled = role != 0;
         // на клиенте нейросетью управляет сервер
         chkVlm.Enabled = cbVlm.Enabled = btnVlmOff.Enabled = role != 2;
         if (role == 1)
