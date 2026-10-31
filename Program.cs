@@ -19,8 +19,38 @@ static class Program
             VlmTest.Run(args);
             return;
         }
+        // Одна копия программы: повторный запуск просто открывает уже работающую (из трея).
+        using var single = new Mutex(true, "PriceTagOcr_single_instance", out bool first);
+        if (!first)
+        {
+            try { EventWaitHandle.OpenExisting(ShowEvent).Set(); } catch { }
+            return;
+        }
+        using var show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEvent);
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+        var form = new MainForm(startHidden: args.Contains("--tray"));
+        var t = new Thread(() => { while (show.WaitOne()) try { form.BeginInvoke(form.ShowFromTray); } catch { } }) { IsBackground = true };
+        t.Start();
+        Application.Run(form);
+    }
+
+    const string ShowEvent = "PriceTagOcr_show_window";
+}
+
+// Иконка программы (вшита в exe) — для окон и значка в трее.
+static class AppIcon
+{
+    static Icon? icon;
+    public static Icon Get()
+    {
+        if (icon != null) return icon;
+        try
+        {
+            using var s = typeof(AppIcon).Assembly.GetManifestResourceStream("app.ico");
+            icon = s != null ? new Icon(s) : SystemIcons.Application;
+        }
+        catch { icon = SystemIcons.Application; }
+        return icon;
     }
 }
 
@@ -69,8 +99,38 @@ class MainForm : Form
     readonly Label lbl = new() { Dock = DockStyle.Fill, Text = "Готов", TextAlign = ContentAlignment.MiddleLeft };
     Dictionary<string, string> saved = new();
 
-    public MainForm()
+    readonly NotifyIcon tray = new() { Text = "Ценники → Excel", Visible = true };
+    bool exiting, hiddenOnce;
+    readonly bool startHidden;
+
+    public void ShowFromTray()
     {
+        Show();
+        ShowInTaskbar = true;
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    void ExitApp()
+    {
+        exiting = true;
+        Close();
+    }
+
+    public MainForm(bool startHidden = false)
+    {
+        this.startHidden = startHidden;
+        Icon = AppIcon.Get();
+        tray.Icon = AppIcon.Get();
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Открыть", null, (_, _) => ShowFromTray());
+        menu.Items.Add("Выгрузить нейросеть", null, async (_, _) => { try { await Vlm.UnloadAll(); } catch { } });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Выход", null, (_, _) => ExitApp());
+        tray.ContextMenuStrip = menu;
+        tray.DoubleClick += (_, _) => ShowFromTray();
+        if (startHidden) { ShowInTaskbar = false; WindowState = FormWindowState.Minimized; }
+        Load += (_, _) => { if (this.startHidden) BeginInvoke(() => { Hide(); WindowState = FormWindowState.Normal; }); };
         Text = $"Ценники → Excel  v{Updater.Current.ToString(3)}";
         Size = new Size(1000, 460);
         StartPosition = FormStartPosition.CenterScreen;
@@ -169,7 +229,12 @@ class MainForm : Form
 
         LoadSettings();
 
-        try { chkAutostart.Checked = Autostart.IsOn(); } catch { }
+        try
+        {
+            chkAutostart.Checked = Autostart.IsOn();
+            if (chkAutostart.Checked && Updater.CanSelfUpdate) Autostart.Set(true); // обновить путь и запуск в трее
+        }
+        catch { }
         chkAutostart.CheckedChanged += (_, _) =>
         {
             try
@@ -184,7 +249,27 @@ class MainForm : Form
             }
             catch (Exception ex) { MessageBox.Show("Не удалось изменить автозапуск: " + ex.Message); }
         };
-        FormClosing += (_, _) => { SaveSettings(); Server.Stop(); };
+        // Крестик — свернуть в трей (сервер и всё остальное продолжают работать). Выход — через меню значка в трее.
+        FormClosing += (_, e) =>
+        {
+            SaveSettings();
+            if (!exiting && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                if (!hiddenOnce)
+                {
+                    hiddenOnce = true;
+                    tray.ShowBalloonTip(4000, "Ценники → Excel",
+                        Server.Running ? "Программа свёрнута в трей и продолжает работать сервером. Выход — правой кнопкой по значку."
+                                       : "Программа свёрнута в трей. Открыть — двойной щелчок по значку, выход — правой кнопкой.", ToolTipIcon.Info);
+                }
+                return;
+            }
+            Server.Stop();
+            tray.Visible = false;
+            tray.Dispose();
+        };
         Server.Info += msg => { if (IsHandleCreated) BeginInvoke(() => lbl.Text = msg); };
         chkVlm.CheckedChanged += (_, _) => UpdateServerVlm();
         cbVlm.TextChanged += (_, _) => UpdateServerVlm();
@@ -239,6 +324,7 @@ class MainForm : Form
     void ApplyRole()
     {
         int role = cbRole.SelectedIndex;
+        tray.Text = role == 1 ? "Ценники → Excel — сервер" : "Ценники → Excel";
         tbServer.Enabled = role == 2;
         tbKey.Enabled = role != 0;
         if (role == 1)
@@ -357,6 +443,7 @@ class MainForm : Form
             btnStart.Enabled = false; btnUpd.Enabled = false;
             await Updater.ApplyAsync(rel, tbToken.Text);
             SaveSettings();
+            tray.Visible = false;
             Environment.Exit(0); // сразу освобождаем файлы, чтобы скрипт мог их заменить
         }
         catch (Exception ex)

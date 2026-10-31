@@ -149,7 +149,7 @@ static class Autostart
     {
         using var k = Registry.CurrentUser.OpenSubKey(KeyPath, true)
                       ?? Registry.CurrentUser.CreateSubKey(KeyPath);
-        if (on) k.SetValue(ValueName, $"\"{Environment.ProcessPath}\"");
+        if (on) k.SetValue(ValueName, $"\"{Environment.ProcessPath}\" --tray"); // при входе в Windows — сразу в трей
         else k.DeleteValue(ValueName, false);
     }
 }

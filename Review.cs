@@ -45,6 +45,7 @@ sealed class ReviewForm : Form
         this.items = items;
         this.products = products.Select(Matcher.Clean).Where(x => x.Length > 0).Distinct().OrderBy(x => x).ToList();
         Text = $"Проверка ценников: {items.Count}";
+        Icon = AppIcon.Get();
         Size = new Size(1200, 760);
         StartPosition = FormStartPosition.CenterParent;
         KeyPreview = true;

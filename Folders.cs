@@ -7,6 +7,7 @@ sealed class ChainFoldersForm : Form
     public ChainFoldersForm(List<string> chains, Dictionary<string, string> current)
     {
         Text = "Папки с фото по сетям";
+        Icon = AppIcon.Get();
         StartPosition = FormStartPosition.CenterParent;
         Size = new Size(820, Math.Min(700, 150 + chains.Count * 36));
         MinimizeBox = MaximizeBox = false;
