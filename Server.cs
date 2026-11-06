@@ -223,8 +223,10 @@ static class Server
             return;
         }
 
-        if (r.Method == "POST" && parts is ["job"])
+        // job — распознавание фото в Excel; check — проверка цен по ссылкам из файла
+        if (r.Method == "POST" && parts is ["job"] or ["check"])
         {
+            bool isCheck = parts[0] == "check";
             if (r.BodyFile == null && r.Body.Length == 0) { await SendText(s, 400, "Пустое задание"); return; }
             string? busy = null;
             lock (JobLock)
@@ -241,7 +243,7 @@ static class Server
             if (r.BodyFile == null) await File.WriteAllBytesAsync(zipPath, r.Body);
             ZipFile.ExtractToDirectory(zipPath, j.Dir, true);
             lock (JobLock) job = j;
-            _ = Task.Run(() => RunJob(j));
+            _ = Task.Run(() => isCheck ? RunCheckJob(j) : RunJob(j));
             await SendJson(s, new { id = j.Id });
             return;
         }
@@ -278,6 +280,50 @@ static class Server
             return;
         }
         await SendText(s, 404, "Неизвестный запрос");
+    }
+
+    // ---------- проверка цен по ссылкам (фото скачивает сервер) ----------
+    static async Task RunCheckJob(ServerJob j)
+    {
+        bool gate = false;
+        try
+        {
+            var opts = JsonSerializer.Deserialize<JobOptions>(await File.ReadAllTextAsync(Path.Combine(j.Dir, "options.json")), Net.Json)
+                       ?? new JobOptions(1, false, false, false);
+            Info?.Invoke("Сервер: проверка цен с другого ПК, ожидание очереди…");
+            j.Message = "Ждёт очереди: на сервере идёт другая обработка…";
+            await Pipeline.Gate.WaitAsync();
+            gate = true;
+            string? model = VlmModel, vlmNote = "";
+            if (model != null)
+            {
+                j.Message = "Загрузка нейросети…";
+                var problem = await Pipeline.PrepareVlm(model);
+                if (problem != null) { vlmNote = " Нейросеть сервера недоступна: " + problem; model = null; }
+            }
+            j.Message = "Проверка цен по ссылкам…";
+            var outPath = Path.Combine(j.Dir, "result.xlsx");
+            var sum = await PriceCheck.Run(Path.Combine(j.Dir, "check.xlsx"), outPath, (OcrMode)opts.Mode, model, (n, t) =>
+            {
+                j.Done = n; j.Total = t;
+                Info?.Invoke($"Сервер: проверка цен с другого ПК — {n}/{t}");
+            });
+            j.Result = await File.ReadAllBytesAsync(outPath);
+            j.Message = sum + vlmNote;
+            j.State = "done";
+            Info?.Invoke("Сервер: проверка цен выполнена");
+        }
+        catch (Exception ex)
+        {
+            MainForm.LogError("сервер: проверка цен " + j.Id, ex);
+            j.State = "error"; j.Message = ex.GetBaseException().Message;
+            Info?.Invoke("Сервер: ошибка проверки цен — " + j.Message);
+        }
+        finally
+        {
+            if (gate) Pipeline.Gate.Release();
+            try { Directory.Delete(j.Dir, true); } catch { }
+        }
     }
 
     // ---------- обработка задания ----------
@@ -439,6 +485,17 @@ static class Client
         using (var w = new StreamWriter(z.CreateEntry("options.json").Open())) w.Write(JsonSerializer.Serialize(o));
         foreach (var (name, path) in local) z.CreateEntryFromFile(path, "photos/" + name, CompressionLevel.NoCompression);
         return (zip, local);
+    }
+
+    // Пакет проверки цен: файл и режим точности.
+    public static string PackCheck(string xlsx, JobOptions o)
+    {
+        var zip = Path.Combine(Path.GetTempPath(), "PriceTagOcr-check-" + Guid.NewGuid().ToString("N") + ".zip");
+        using var z = ZipFile.Open(zip, ZipArchiveMode.Create);
+        using (var fs = new FileStream(xlsx, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var e = z.CreateEntry("check.xlsx", CompressionLevel.Fastest).Open()) fs.CopyTo(e);
+        using (var w = new StreamWriter(z.CreateEntry("options.json").Open())) w.Write(JsonSerializer.Serialize(o));
+        return zip;
     }
 
     // Строки проверки с сервера → Item для обычного окна проверки; фото берутся локальные (те же, что отправлены).

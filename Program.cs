@@ -97,6 +97,15 @@ class MainForm : Form
         PlaceholderText = "Токен GitHub (нужен, только если репозиторий приватный)" };
     readonly Button btnUpd = new() { Text = "Обновления", Dock = DockStyle.Fill };
     readonly ProgressBar pb = new() { Dock = DockStyle.Fill };
+    // вкладка «Проверка цен по ссылкам»
+    readonly TabControl tabs = new();
+    readonly TextBox tbChkIn = new() { PlaceholderText = "Файл с ценами и ссылками на фото (.xlsx)" };
+    readonly TextBox tbChkOut = new() { PlaceholderText = "Куда сохранить проверенный файл" };
+    readonly Button btnChkIn = new() { Text = "Выбрать…" };
+    readonly Button btnChkOut = new() { Text = "Выбрать…" };
+    readonly Button btnCheck = new() { Text = "Проверить цены" };
+    readonly ProgressBar pbChk = new();
+    readonly Label lblChk = new() { Text = "Готов" };
     readonly Label lbl = new() { Dock = DockStyle.Fill, Text = "Готов", TextAlign = ContentAlignment.MiddleLeft };
     Dictionary<string, string> saved = new();
 
@@ -242,6 +251,7 @@ class MainForm : Form
         cbVlm.TextChanged += (_, _) => UpdateServerVlm();
         tbKey.TextChanged += (_, _) => Server.Key = tbKey.Text.Trim();
         cbRole.SelectedIndexChanged += (_, _) => ApplyRole();
+        InitCheckTab();
         btnTest.Click += async (_, _) =>
         {
             btnTest.Enabled = false;
@@ -375,8 +385,137 @@ class MainForm : Form
         root.Controls.Add(btnStart, 0, 4);
         root.Controls.Add(pb, 0, 5);
         root.Controls.Add(lbl, 0, 6);
-        Controls.Add(root);
+
+        // --- вкладка «Проверка цен по ссылкам» ---
+        Fix(tbChkIn, field); Fix(tbChkOut, field); Btn(btnChkIn); Btn(btnChkOut);
+        var cf = Grid(3);
+        cf.Controls.Add(L("Файл:"), 0, 0); cf.Controls.Add(tbChkIn, 1, 0); cf.Controls.Add(btnChkIn, 2, 0);
+        cf.Controls.Add(L("Сохранить:"), 0, 1); cf.Controls.Add(tbChkOut, 1, 1); cf.Controls.Add(btnChkOut, 2, 1);
+        var note = new Label
+        {
+            AutoSize = true, MaximumSize = new Size(S(760), 0), Margin = new Padding(S(3), S(6), S(3), S(3)), ForeColor = Color.DimGray,
+            Text = "Пары «Цена рег.» + «ссылка на фото» находятся по заголовкам у всех сетей, пустые пропускаются. " +
+                   "Цена на фото: новая, не зачёркнутая, розничная, без карты, со скидкой. " +
+                   "Не совпало до копейки, не прочиталось или ссылка не открылась — пара ячеек заливается голубым, больше в файле ничего не меняется.\n" +
+                   "Нейросеть, точность и режим (на этом ПК / клиент) — как на вкладке «Ценники → Excel»."
+        };
+        cf.Controls.Add(note, 0, 2); cf.SetColumnSpan(note, 3);
+        btnCheck.Dock = DockStyle.Fill; btnCheck.Height = S(40); btnCheck.Margin = new Padding(0, S(2), 0, S(6)); btnCheck.Font = btnStart.Font;
+        pbChk.Dock = DockStyle.Fill; pbChk.Height = S(16); pbChk.Margin = new Padding(0, 0, 0, S(4));
+        lblChk.Dock = DockStyle.Fill; lblChk.AutoSize = false; lblChk.Height = S(60); lblChk.TextAlign = ContentAlignment.TopLeft; lblChk.Margin = Padding.Empty;
+        var chkRoot = Grid(1);
+        chkRoot.Controls.Add(Box("Проверка цен по ссылкам", cf), 0, 0);
+        chkRoot.Controls.Add(btnCheck, 0, 1);
+        chkRoot.Controls.Add(pbChk, 0, 2);
+        chkRoot.Controls.Add(lblChk, 0, 3);
+
+        var p1 = new TabPage("Ценники → Excel") { UseVisualStyleBackColor = true };
+        var p2 = new TabPage("Проверка цен по ссылкам") { UseVisualStyleBackColor = true };
+        root.Location = new Point(S(6), S(6)); chkRoot.Location = new Point(S(6), S(6));
+        p1.Controls.Add(root); p2.Controls.Add(chkRoot);
+        tabs.TabPages.Add(p1); tabs.TabPages.Add(p2);
+        tabs.Location = new Point(0, 0);
+        Controls.Add(tabs);
+        // размер вкладок — по содержимому первой (вторая подгоняется под ту же ширину)
+        Load += (_, _) =>
+        {
+            var a = root.GetPreferredSize(Size.Empty);
+            chkRoot.MinimumSize = new Size(a.Width, 0);
+            var b = chkRoot.GetPreferredSize(Size.Empty);
+            int dw = tabs.Width - tabs.DisplayRectangle.Width, dh = tabs.Height - tabs.DisplayRectangle.Height;
+            tabs.Size = new Size(Math.Max(a.Width, b.Width) + S(14) + dw, Math.Max(a.Height, b.Height) + S(14) + dh);
+        };
         ResumeLayout(true);
+    }
+
+    // ---------- проверка цен по ссылкам ----------
+    void InitCheckTab()
+    {
+        btnChkIn.Click += (_, _) =>
+        {
+            using var d = new OpenFileDialog { Filter = "Excel (*.xlsx)|*.xlsx" };
+            if (d.ShowDialog() != DialogResult.OK) return;
+            tbChkIn.Text = d.FileName;
+            tbChkOut.Text = Path.Combine(Path.GetDirectoryName(d.FileName)!, Path.GetFileNameWithoutExtension(d.FileName) + "_проверено.xlsx");
+        };
+        btnChkOut.Click += (_, _) =>
+        {
+            using var d = new SaveFileDialog { Filter = "Excel (*.xlsx)|*.xlsx", FileName = Path.GetFileName(tbChkOut.Text) };
+            if (d.ShowDialog() == DialogResult.OK) tbChkOut.Text = d.FileName;
+        };
+        btnCheck.Click += async (_, _) => await RunCheck();
+    }
+
+    async Task RunCheck()
+    {
+        string inP = tbChkIn.Text.Trim(), outP = tbChkOut.Text.Trim();
+        if (!File.Exists(inP)) { MessageBox.Show("Выберите файл для проверки."); return; }
+        if (outP.Length == 0) outP = tbChkOut.Text = Path.Combine(Path.GetDirectoryName(inP)!, Path.GetFileNameWithoutExtension(inP) + "_проверено.xlsx");
+        if (Path.GetFullPath(outP).Equals(Path.GetFullPath(inP), StringComparison.OrdinalIgnoreCase))
+        { MessageBox.Show("Сохраните проверенный файл под другим именем — исходный не меняется."); return; }
+        SaveSettings();
+        btnCheck.Enabled = false;
+        try
+        {
+            if (cbRole.SelectedIndex == 2) { await RunRemoteCheck(inP, outP); return; }
+            if (!Pipeline.Gate.Wait(0)) { MessageBox.Show("Сейчас идёт другая обработка. Подождите, пока она закончится."); return; }
+            try
+            {
+                string? vlmModel = null;
+                if (chkVlm.Checked)
+                {
+                    string model = string.IsNullOrWhiteSpace(cbVlm.Text) ? Vlm.DefaultModel : cbVlm.Text.Trim();
+                    lblChk.Text = "Загрузка нейросети…";
+                    var problem = await Pipeline.PrepareVlm(model);
+                    if (problem == null) vlmModel = model;
+                    else if (MessageBox.Show($"Нейросеть недоступна.\n{problem}\n\nПродолжить без неё?", "Нейросеть", MessageBoxButtons.YesNo) != DialogResult.Yes)
+                    { lblChk.Text = "Готов"; return; }
+                }
+                lblChk.Text = "Чтение файла…";
+                var mode = (OcrMode)Math.Max(0, cbMode.SelectedIndex);
+                var sum = await Task.Run(() => PriceCheck.Run(inP, outP, mode, vlmModel,
+                    (n, t) => BeginInvoke(() => { pbChk.Maximum = Math.Max(1, t); pbChk.Value = Math.Min(n, pbChk.Maximum); lblChk.Text = $"{n} / {t}"; })));
+                lblChk.Text = $"{sum}\nСохранено: {outP}";
+            }
+            finally { Pipeline.Gate.Release(); }
+        }
+        catch (Exception ex) { lblChk.Text = "Ошибка: " + ex.GetBaseException().Message; ShowError(ex); }
+        finally { btnCheck.Enabled = true; }
+    }
+
+    async Task RunRemoteCheck(string inP, string outP)
+    {
+        var (ok, text) = await Client.Test(tbServer.Text, tbKey.Text);
+        if (!ok) { MessageBox.Show(text, "Нет связи с сервером"); return; }
+        using var http = Client.Make(tbServer.Text, tbKey.Text);
+        var zip = Client.PackCheck(inP, new JobOptions(Math.Max(0, cbMode.SelectedIndex), false, false, false));
+        string id;
+        try
+        {
+            lblChk.Text = "Отправка файла на сервер…";
+            await using var fs = File.OpenRead(zip);
+            var content = new StreamContent(fs);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/zip");
+            id = JsonDocument.Parse(await Client.Text(await http.PostAsync("check", content))).RootElement.GetProperty("id").GetString()!;
+        }
+        finally { try { File.Delete(zip); } catch { } }
+        while (true)
+        {
+            await Task.Delay(1000);
+            var st = JsonSerializer.Deserialize<JobStatus>(await Client.Text(await http.GetAsync($"job/{id}")), Net.Json)!;
+            pbChk.Maximum = Math.Max(1, st.Total); pbChk.Value = Math.Min(pbChk.Maximum, st.Done);
+            lblChk.Text = $"Сервер: {st.Done} / {st.Total}. {st.Message}";
+            if (st.State == "done")
+            {
+                var resp = await http.GetAsync($"job/{id}/result");
+                if (!resp.IsSuccessStatusCode) await Client.Text(resp);
+                await File.WriteAllBytesAsync(outP, await resp.Content.ReadAsByteArrayAsync());
+                lblChk.Text = $"{st.Message}\nСохранено: {outP}";
+                return;
+            }
+            if (st.State == "error") throw new Exception("Ошибка на сервере: " + st.Message);
+            if (st.State == "cancelled") { lblChk.Text = "Отменено на сервере"; return; }
+        }
     }
 
     // ---------- папки с фото ----------
@@ -553,6 +692,8 @@ class MainForm : Form
         chkTodo.Checked = saved.GetValueOrDefault("todo", "1") == "1";
         chkPics.Checked = saved.GetValueOrDefault("pics", "1") == "1";
         tbServer.Text = saved.GetValueOrDefault("server", "");
+        tbChkIn.Text = saved.GetValueOrDefault("chkIn", "");
+        tbChkOut.Text = saved.GetValueOrDefault("chkOut", "");
         tbKey.Text = saved.GetValueOrDefault("key", "");
         cbRole.SelectedIndex = int.TryParse(saved.GetValueOrDefault("role", "0"), out var rl) && rl is >= 0 and <= 2 ? rl : 0;
         cbMode.SelectedIndex = int.TryParse(saved.GetValueOrDefault("mode", "1"), out var md) && md is >= 0 and <= 2 ? md : 1;
@@ -577,6 +718,8 @@ class MainForm : Form
         saved["todo"] = chkTodo.Checked ? "1" : "0";
         saved["pics"] = chkPics.Checked ? "1" : "0";
         saved["server"] = tbServer.Text.Trim();
+        saved["chkIn"] = tbChkIn.Text.Trim();
+        saved["chkOut"] = tbChkOut.Text.Trim();
         saved["key"] = tbKey.Text.Trim();
         saved["role"] = cbRole.SelectedIndex.ToString();
         saved["mode"] = cbMode.SelectedIndex.ToString();
