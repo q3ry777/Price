@@ -16,6 +16,7 @@ partial class MainForm
     readonly CheckedListBox clbPCats = new() { CheckOnClick = true, IntegralHeight = false };
     readonly Button btnPAll = new() { Text = "Выбрать все" };
     readonly Button btnPNone = new() { Text = "Снять все" };
+    readonly Button btnPRefresh = new() { Text = "Обновить категории" };
     readonly CheckBox chkPShow = new() { Text = "Показывать окно браузера (если сайт не открывается без него)", AutoSize = true };
     readonly TextBox tbPDir = new() { PlaceholderText = "Папка с файлами bristol_*.json (по умолчанию «Загрузки»)" };
     readonly Button btnPDir = new() { Text = "Выбрать…" };
@@ -57,7 +58,7 @@ partial class MainForm
         cbPNet.Items.AddRange(new object[] { "Красное&Белое (сайт, автоматически)", "Бристоль (из файлов с кнопки в браузере)" });
         cbPNet.SelectedIndex = 0;
         Fix(cbPNet, 330); Fix(tbPDir, 420); Fix(tbPOut, 560);
-        foreach (var b in new[] { btnPAll, btnPNone, btnPDir, btnPScan, btnPBookmark, btnPOut }) Btn(b);
+        foreach (var b in new[] { btnPAll, btnPNone, btnPRefresh, btnPDir, btnPScan, btnPBookmark, btnPOut }) Btn(b);
         btnPStart.Height = S(36); btnPStart.Width = S(130); btnPStart.Margin = new Padding(S(3), S(6), S(3), S(6));
         btnPStop.Height = S(36); btnPStop.Width = S(90); btnPStop.Margin = new Padding(S(3), S(6), S(3), S(6));
         clbPCats.Size = new Size(S(560), S(180)); clbPCats.Margin = new Padding(S(3));
@@ -69,7 +70,7 @@ partial class MainForm
         what.Controls.Add(Row(L("Сеть:"), cbPNet), 0, 0);
         what.Controls.Add(chkPShow, 0, 1);
         what.Controls.Add(clbPCats, 0, 2);
-        what.Controls.Add(Row(btnPAll, btnPNone), 0, 3);
+        what.Controls.Add(Row(btnPAll, btnPNone, btnPRefresh), 0, 3);
 
         var br = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Margin = Padding.Empty };
         br.Controls.Add(Row(tbPDir, btnPDir), 0, 0);
@@ -126,6 +127,7 @@ partial class MainForm
             using var d = new FolderBrowserDialog { Description = "Куда сохранять Excel", SelectedPath = OutDir() };
             if (d.ShowDialog() == DialogResult.OK) tbPOut.Text = d.SelectedPath;
         };
+        btnPRefresh.Click += async (_, _) => await RefreshKbCats();
         btnPStart.Click += async (_, _) => await RunParser();
         btnPStop.Click += async (_, _) => await StopParser();
         FillParserCats();
@@ -135,13 +137,64 @@ partial class MainForm
     string OutDir() => string.IsNullOrWhiteSpace(tbPOut.Text) ? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) : tbPOut.Text.Trim();
     bool ParserIsBristol => cbPNet.SelectedIndex == 1;
 
+    List<ParseCat> SavedNewKbCats()
+    {
+        try { return JsonSerializer.Deserialize<List<ParseCat>>(saved.GetValueOrDefault("pCatsKb", "[]"), Net.Json) ?? new(); }
+        catch { return new(); }
+    }
+
+    // Читает актуальный список групп с сайта; новые (которых нет во встроенном списке) добавляются в окно и отмечаются.
+    async Task RefreshKbCats()
+    {
+        if (ParserIsBristol) return;
+        bool remote = cbRole.SelectedIndex == 2;
+        if (!remote && !ParserRunner.Gate.Wait(0)) { MessageBox.Show("Сбор уже идёт. Дождитесь окончания."); return; }
+        SetParserBusy(true);
+        btnPStop.Enabled = false;
+        tbPLog.Clear(); lblP.Text = "Читаю список групп с сайта…";
+        try
+        {
+            List<ParseCat> site;
+            if (remote)
+            {
+                var (bytes, _) = await RunParserRemote(new ParseOptions("kb-cats", null, chkPShow.Checked), false);
+                site = JsonSerializer.Deserialize<List<ParseCat>>(bytes, Net.Json) ?? new();
+            }
+            else site = await Task.Run(() => KbParser.FetchCategories(chkPShow.Checked, PLog));
+            var known = KbParser.Categories.Select(c => c.Id).ToHashSet();
+            var extra = site.Where(c => !known.Contains(c.Id)).GroupBy(c => c.Id).Select(g => g.First()).ToList();
+            var onSite = site.Select(c => c.Id).ToHashSet();
+            var gone = KbParser.Categories.Where(c => !onSite.Contains(c.Id)).ToList();
+            saved["pCatsKb"] = JsonSerializer.Serialize(extra);
+            SaveSettings();
+            FillParserCats();
+            lblP.Text = (extra.Count == 0 ? "Новых групп нет — список совпадает с сайтом." : $"Новые группы на сайте: {string.Join(", ", extra.Select(c => c.Title))} — добавлены в список и отмечены.") +
+                        (gone.Count > 0 ? $"\nНет на сайте: {string.Join(", ", gone.Select(c => c.Title))}." : "");
+        }
+        catch (ParseException ex) { lblP.Text = "Ошибка: " + ex.Message; MessageBox.Show(ex.Message, "Парсер сетей"); }
+        catch (Exception ex)
+        {
+            LogError("парсер сетей: категории", ex);
+            lblP.Text = "Ошибка: " + ex.GetBaseException().Message;
+            MessageBox.Show(ex.GetBaseException().Message, "Парсер сетей");
+        }
+        finally
+        {
+            if (!remote) ParserRunner.Gate.Release();
+            SetParserBusy(false);
+        }
+    }
+
     void FillParserCats()
     {
         bool br = ParserIsBristol;
         if (gbBristol != null) gbBristol.Visible = br;
         chkPShow.Visible = !br;
+        btnPRefresh.Visible = !br;
         clbPCats.Items.Clear();
         foreach (var c in br ? BristolParser.Categories : KbParser.Categories) clbPCats.Items.Add(new CatItem(c.Id, c.Title), true);
+        if (!br)
+            foreach (var c in SavedNewKbCats()) clbPCats.Items.Add(new CatItem(c.Id, c.Title) { Suffix = "  — новая" }, true);
         if (br) ScanBristol();
     }
 
@@ -157,7 +210,12 @@ partial class MainForm
             clbPCats.Items[i] = it;
             clbPCats.SetItemChecked(i, found.ContainsKey(it.Id));
         }
-        lblPFiles.Text = $"Найдено категорий с файлами: {found.Count} (папка {BristolDir()})";
+        for (int i = clbPCats.Items.Count - 1; i >= 0; i--)
+            if (BristolParser.Categories.All(c => c.Id != ((CatItem)clbPCats.Items[i]).Id)) clbPCats.Items.RemoveAt(i);
+        var fresh = found.Values.Where(f => BristolParser.Categories.All(c => c.Id != f.Id)).OrderBy(f => f.Title).ToList();
+        foreach (var f in fresh) clbPCats.Items.Add(new CatItem(f.Id, f.Title) { Suffix = $"  — новая, {f.Count} тов." }, true);
+        lblPFiles.Text = $"Найдено категорий с файлами: {found.Count} (папка {BristolDir()})" +
+                         (fresh.Count > 0 ? $". Новых, которых нет в списке программы: {fresh.Count}" : "");
     }
 
     void PLog(string s)
@@ -179,7 +237,7 @@ partial class MainForm
     void SetParserBusy(bool busy)
     {
         btnPStart.Enabled = !busy; btnPStop.Enabled = busy;
-        cbPNet.Enabled = clbPCats.Enabled = btnPAll.Enabled = btnPNone.Enabled = !busy;
+        cbPNet.Enabled = clbPCats.Enabled = btnPAll.Enabled = btnPNone.Enabled = btnPRefresh.Enabled = !busy;
     }
 
     void LoadParserSettings()
@@ -204,7 +262,7 @@ partial class MainForm
         bool br = ParserIsBristol;
         var ids = clbPCats.CheckedItems.Cast<CatItem>().Select(i => i.Id).ToList();
         if (ids.Count == 0) { MessageBox.Show(br ? "Нет файлов выбранных категорий — соберите их кнопкой в браузере." : "Отметьте категории."); return; }
-        var opts = new ParseOptions(br ? "bristol" : "kb", ids.Count == clbPCats.Items.Count && !br ? null : ids, chkPShow.Checked);
+        var opts = new ParseOptions(br ? "bristol" : "kb", ids, chkPShow.Checked);
         string dir = OutDir();
         try { Directory.CreateDirectory(dir); }
         catch (Exception ex) { MessageBox.Show("Не удалось создать папку результата: " + ex.Message); return; }

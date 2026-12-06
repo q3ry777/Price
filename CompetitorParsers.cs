@@ -233,12 +233,8 @@ static class KbParser
         return (country, volume, abv);
     }
 
-    // categories: Id категорий к сбору или null = все. Остановка (ct) — мягкая: собранное возвращается.
-    public static async Task<List<ParsedRow>> Scrape(bool show, List<string>? wanted, Action<string> log,
-                                                      Action<int, int> progress, CancellationToken ct)
+    static async Task<(IBrowserContext Ctx, IPage Page)> OpenCatalog(IPlaywright pw, bool show, Action<string> log)
     {
-        var products = new Dictionary<string, ParsedRow>();
-        using var pw = await Playwright.CreateAsync();
         IBrowserContext? ctx = null;
         IPage? page = null;
         foreach (var mode in show ? new[] { "show" } : new[] { "headless", "hidden" })
@@ -258,16 +254,49 @@ static class KbParser
         }
         if (ctx == null || page == null)
             throw new ParseException("Не удалось открыть каталог. Включите «Показывать окно браузера»; отладочные файлы — в " + BrowserHost.DataDir);
+        return (ctx, page);
+    }
+
+    static async Task<List<ParseCat>> SiteCategories(IPage page)
+    {
+        var onSite = await page.EvaluateAsync<JsonElement>(JsCategories);
+        return onSite.EnumerateArray().Select(e => new ParseCat(e[0].GetString() ?? "", e[1].GetString() ?? ""))
+            .Where(c => c.Id != "" && c.Id != "index.php").ToList();
+    }
+
+    // Актуальный список групп каталога с сайта (чтобы увидеть новые).
+    public static async Task<List<ParseCat>> FetchCategories(bool show, Action<string> log)
+    {
+        using var pw = await Playwright.CreateAsync();
+        var (ctx, page) = await OpenCatalog(pw, show, log);
+        try
+        {
+            var cats = await SiteCategories(page);
+            log($"На сайте групп: {cats.Count}");
+            return cats;
+        }
+        finally { await ctx.CloseAsync(); }
+    }
+
+    // categories: Id категорий к сбору или null = все. Остановка (ct) — мягкая: собранное возвращается.
+    public static async Task<List<ParsedRow>> Scrape(bool show, List<string>? wanted, Action<string> log,
+                                                      Action<int, int> progress, CancellationToken ct)
+    {
+        var products = new Dictionary<string, ParsedRow>();
+        using var pw = await Playwright.CreateAsync();
+        var (ctx, page) = await OpenCatalog(pw, show, log);
         try
         {
             var known = Categories.ToDictionary(c => c.Id, c => c.Title);
-            var onSite = await page.EvaluateAsync<JsonElement>(JsCategories);
-            var cats = onSite.EnumerateArray()
-                .Select(e => (Slug: e[0].GetString() ?? "", Title: e[1].GetString() ?? ""))
-                .Where(c => c.Slug != "" && c.Slug != "index.php" && known.ContainsKey(c.Slug))
-                .Select(c => new ParseCat(c.Slug, c.Title)).ToList();
+            var site = await SiteCategories(page);
+            var newOnes = site.Where(c => !known.ContainsKey(c.Id)).ToList();
+            if (newOnes.Count > 0) log("Новые группы на сайте (нажмите «Обновить категории»): " + string.Join(", ", newOnes.Select(c => c.Title)));
+            var titles = new Dictionary<string, string>();
+            foreach (var c in site) titles.TryAdd(c.Id, c.Title);
+            var cats = wanted != null
+                ? wanted.Select(id => new ParseCat(id, titles.GetValueOrDefault(id, known.GetValueOrDefault(id, id)))).ToList()
+                : site.Where(c => known.ContainsKey(c.Id)).ToList();
             if (cats.Count == 0) cats = Categories.ToList();
-            if (wanted != null) cats = cats.Where(c => wanted.Contains(c.Id)).ToList();
             log($"Категорий к сбору: {cats.Count}");
 
             bool cityChecked = false;
@@ -547,6 +576,11 @@ static class ParserRunner
             var rows = BristolParser.Rows(found, o.Categories);
             progress(1, 1);
             return (BristolParser.Excel(rows), $"Бристоль: {rows.Count} товаров из {found.Count} файлов.");
+        }
+        if (o.Network == "kb-cats")
+        {
+            var cats = await KbParser.FetchCategories(o.Show, log);
+            return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(cats), $"Групп на сайте: {cats.Count}");
         }
         var kb = await KbParser.Scrape(o.Show, o.Categories, log, progress, ct);
         string note = ct.IsCancellationRequested ? " (остановлено — сохранено собранное)" : "";
