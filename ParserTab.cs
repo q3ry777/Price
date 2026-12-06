@@ -228,7 +228,6 @@ partial class MainForm
         if (rowPBtns != null) rowPBtns.Visible = !auto;
         if (noteBr != null) noteBr.Visible = !auto;
         btnPRefresh.Visible = !br || auto;
-        btnPRefresh.Visible = !br;
         if (rowPThreads != null) rowPThreads.Visible = !br;
         chipsP.Items.Clear();
         foreach (var c in br ? BristolParser.Categories : KbParser.Categories) chipsP.Items.Add(new ChipItem(c.Id, c.Title));
