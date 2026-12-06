@@ -49,7 +49,7 @@ sealed class ServerJob
     public JobStatus Status() => new(State, Done, Total, Message);
 }
 
-static class Server
+static partial class Server
 {
     static TcpListener? listener;
     static CancellationTokenSource? cts;
@@ -224,9 +224,8 @@ static class Server
         }
 
         // job — распознавание фото в Excel; check — проверка цен по ссылкам из файла
-        if (r.Method == "POST" && parts is ["job"] or ["check"])
+        if (r.Method == "POST" && parts is ["job"] or ["check"] or ["parse"])
         {
-            bool isCheck = parts[0] == "check";
             if (r.BodyFile == null && r.Body.Length == 0) { await SendText(s, 400, "Пустое задание"); return; }
             string? busy = null;
             lock (JobLock)
@@ -243,7 +242,7 @@ static class Server
             if (r.BodyFile == null) await File.WriteAllBytesAsync(zipPath, r.Body);
             ZipFile.ExtractToDirectory(zipPath, j.Dir, true);
             lock (JobLock) job = j;
-            _ = Task.Run(() => isCheck ? RunCheckJob(j) : RunJob(j));
+            _ = Task.Run(() => parts[0] switch { "check" => RunCheckJob(j), "parse" => RunParseJob(j), _ => RunJob(j) });
             await SendJson(s, new { id = j.Id });
             return;
         }
@@ -269,6 +268,13 @@ static class Server
             var pack = JsonSerializer.Deserialize<DecisionPack>(r.Body, Net.Json);
             if (cur.State != "review" || pack == null) { await SendText(s, 409, "Задание не ждёт проверки"); return; }
             cur.Decide.TrySetResult(pack);
+            await SendJson(s, new { ok = true });
+            return;
+        }
+
+        if (r.Method == "POST" && parts is [_, _, "cancel"])
+        {
+            CancelParse(cur.Id);
             await SendJson(s, new { ok = true });
             return;
         }

@@ -1,0 +1,555 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ClosedXML.Excel;
+using Microsoft.Playwright;
+
+// Парсеры цен сетей-конкурентов (Петропавловск-Камчатский): «Красное&Белое» (сайт, через браузер Playwright)
+// и «Бристоль» (сайт блокирует автосбор — товары сохраняет кнопка в браузере, программа собирает Excel из файлов).
+// Работает и на этом ПК, и на сервере (клиент отправляет параметры и файлы Бристоля, получает Excel).
+
+record ParseCat(string Id, string Title);
+record ParseOptions(string Network, List<string>? Categories, bool Show);   // Network: "kb" | "bristol"
+
+sealed class ParseException : Exception
+{
+    public ParseException(string message) : base(message) { }
+}
+
+sealed class ParsedRow
+{
+    public string Id = "", XmlId = "", SubCat = "", Name = "", Country = "", Volume = "", Abv = "", Url = "";
+    public string Type = "", Stickers = "", Amount = "";
+    public List<string> Categories = new();
+    public decimal? Price, Regular, Promo, PriceTo, Dco;
+    public bool From, Hidden;
+    public int? Remnants, Shops;
+}
+
+static class PJson
+{
+    public static decimal? Num(JsonElement e)
+    {
+        decimal v;
+        switch (e.ValueKind)
+        {
+            case JsonValueKind.Number: if (!e.TryGetDecimal(out v)) return null; break;
+            case JsonValueKind.String:
+                if (!decimal.TryParse(e.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) return null;
+                break;
+            default: return null;
+        }
+        return v > 0 ? v : null;
+    }
+
+    public static string Str(JsonElement o, string name)
+    {
+        if (o.ValueKind != JsonValueKind.Object || !o.TryGetProperty(name, out var v)) return "";
+        return v.ValueKind switch
+        {
+            JsonValueKind.String => v.GetString() ?? "",
+            JsonValueKind.Number => v.GetRawText(),
+            JsonValueKind.True => "true",
+            _ => ""
+        };
+    }
+
+    public static decimal? NumOf(JsonElement o, string name) =>
+        o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) ? Num(v) : null;
+
+    public static int? IntOf(JsonElement o, string name) =>
+        o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : null;
+}
+
+// ---------- браузер (Playwright) ----------
+static class BrowserHost
+{
+    public static string DataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PriceTagOcr");
+
+    // mode: "headless" — без окна; "hidden" — окно за пределами экрана; "show" — обычное окно.
+    // Сначала установленный Chrome, иначе Chromium от Playwright (при первом запуске скачивается один раз).
+    public static async Task<(IBrowserContext Ctx, IPage Page)> Launch(IPlaywright pw, string profile, string mode, Action<string> log)
+    {
+        string dir = Path.Combine(DataDir, profile);
+        Directory.CreateDirectory(dir);
+
+        Task<IBrowserContext> Open(string? channel) => pw.Chromium.LaunchPersistentContextAsync(dir, new BrowserTypeLaunchPersistentContextOptions
+        {
+            Channel = channel,
+            Headless = mode == "headless",
+            Locale = "ru-RU",
+            ViewportSize = new ViewportSize { Width = 1366, Height = 900 },
+            Args = mode == "hidden" ? new[] { "--window-position=-32000,-32000" } : null,
+        });
+
+        IBrowserContext ctx;
+        try { ctx = await Open("chrome"); }
+        catch (PlaywrightException)
+        {
+            try { ctx = await Open(null); }
+            catch (PlaywrightException)
+            {
+                log("Скачиваю браузер Chromium для парсера (один раз, ~150 МБ)…");
+                int code = await Task.Run(() => Microsoft.Playwright.Program.Main(new[] { "install", "chromium" }));
+                if (code != 0) throw new ParseException("Не удалось скачать браузер Chromium (проверьте интернет) или установите Google Chrome.");
+                ctx = await Open(null);
+            }
+        }
+        var page = ctx.Pages.Count > 0 ? ctx.Pages[0] : await ctx.NewPageAsync();
+        return (ctx, page);
+    }
+
+    public static async Task SaveDebug(IPage page, string tag, Action<string> log)
+    {
+        try
+        {
+            Directory.CreateDirectory(DataDir);
+            await page.ScreenshotAsync(new PageScreenshotOptions { Path = Path.Combine(DataDir, $"debug_{tag}.png") });
+            await File.WriteAllTextAsync(Path.Combine(DataDir, $"debug_{tag}.html"), await page.ContentAsync());
+            log($"   сохранил debug_{tag}.png и debug_{tag}.html в {DataDir} (адрес: {page.Url})");
+        }
+        catch (Exception ex) { log("   не удалось сохранить отладку: " + ex.Message); }
+    }
+}
+
+// ---------- Красное&Белое ----------
+static class KbParser
+{
+    const string Base = "https://krasnoeibeloe.ru", CityId = "3462";
+    public const string CityName = "Петропавловск-Камчатский";
+    const int MaxPages = 200;                                   // предохранитель на категорию
+    const string ItemSel = ".catalog_product_item", EmptySel = ".catalog_container .info--warning";
+
+    // Если со страницы каталога ничего не получится взять — используем этот список.
+    public static readonly ParseCat[] Categories =
+    {
+        new("specpredlozheniya", "Спецпредложения"), new("vino", "Вино импорт"), new("__2", "Вино Россия"),
+        new("vino-s-otsenkoy", "Вино с оценкой"), new("vino_igristoe_shampanskoe", "Вино игристое, вермут"),
+        new("vodka_nastoyki", "Водка, настойки"), new("viski", "Виски, бурбон"),
+        new("konyak_armanyak_brendi", "Коньяк, бренди"), new("rom_jin_tequila_liquor", "Текила, ром, ликер"),
+        new("importnoe_pivo", "Пиво импорт"), new("rossiyskoe", "Пиво Россия"),
+        new("energetiki_kokteyli", "Энергетики, коктейли"), new("soki-i-nektary", "Вода, соки, напитки"),
+        new("sportpit_poleznyy_perekus", "Спортпит, полезный перекус"), new("__10", "Мясо, рыба, икра"),
+        new("zamorozka-morozhenoe", "Заморозка, мороженое"), new("gotovaya_eda", "Готовая еда"),
+        new("moloko_syry_yaytso", "Молоко, сыры, яйцо"), new("produkty", "Чай, кофе"),
+        new("__3", "Бакалея, консервы"), new("shokolad-konfety-pechene", "Шоколад, конфеты"),
+        new("khleb_pechene_vafli", "Хлеб, печенье"), new("sneki_2", "Снеки"), new("__17", "Сигареты, стики"),
+        new("logic-iqos-ploom-glo", "Кальян, электронные устройства"),
+        new("__14", "Товары для дома, игрушки"), new("korm_dlya_zhivotnykh", "Товары для животных"),
+    };
+
+    const string JsCategories = """
+        () => {
+          const seen = new Map();
+          for (const a of document.querySelectorAll('a[href*="/catalog/"]')) {
+            const m = new URL(a.href).pathname.match(/^\/catalog\/([^\/]+)\/$/);
+            const t = a.textContent.trim();
+            if (m && t && !seen.has(m[1])) seen.set(m[1], t);
+          }
+          return [...seen.entries()];
+        }
+        """;
+
+    const string JsItems = """
+        () => [...document.querySelectorAll('.catalog_product_item[id^="bx_"]')].map(e => {
+          const a = e.querySelector('.product_item_name a');
+          return {
+            id: e.id.split('_').pop(),
+            name: a ? a.textContent.trim() : '',
+            url: a ? a.href : '',
+            sub: (e.querySelector('.product-subtitle p') || {}).textContent?.trim() || '',
+          };
+        })
+        """;
+
+    const string JsPrices = """
+        () => {
+          const s = window.vmApp && vmApp.$store && vmApp.$store.state;
+          if (!s || !Array.isArray(s.productsData)) return null;
+          return { city: s.userCity, data: s.productsData };
+        }
+        """;
+
+    const string JsLastPage = """
+        () => Math.max(1, ...[...document.querySelectorAll('a[href*="PAGEN_1="]')]
+          .map(a => +new URL(a.href).searchParams.get('PAGEN_1') || 1))
+        """;
+
+    static async Task<bool> OpenPage(IPage page, string url, Action<string> log, int tries = 3,
+                                     string selector = ItemSel + ", " + EmptySel, int wait = 30)
+    {
+        for (int n = 0; n < tries; n++)
+        {
+            try
+            {
+                await page.GotoAsync(url, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 60000 });
+                await page.WaitForSelectorAsync(selector, new PageWaitForSelectorOptions { State = WaitForSelectorState.Attached, Timeout = wait * 1000 });
+                return true;
+            }
+            catch (PlaywrightException)
+            {
+                log($"   ! таймаут/ошибка загрузки ({n + 1}/{tries}): {url}");
+                await Task.Delay(3000);
+            }
+        }
+        await BrowserHost.SaveDebug(page, "timeout", log);
+        return false;
+    }
+
+    // Ждём, пока сайт сам подгрузит цены (поле price) для товаров страницы.
+    static async Task<(string? City, Dictionary<string, JsonElement> Data)> WaitPrices(IPage page, List<string> ids, CancellationToken ct)
+    {
+        var end = DateTime.UtcNow.AddSeconds(15);
+        string? city = null;
+        var result = new Dictionary<string, JsonElement>();
+        while (DateTime.UtcNow < end)
+        {
+            var st = await page.EvaluateAsync<JsonElement?>(JsPrices);
+            if (st is { ValueKind: JsonValueKind.Object } s)
+            {
+                city = s.TryGetProperty("city", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+                result = new();
+                if (s.TryGetProperty("data", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    foreach (var p in arr.EnumerateArray()) result[PJson.Str(p, "product_id")] = p.Clone();
+                if (ids.Count > 0 && ids.All(i => result.TryGetValue(i, out var p) && p.TryGetProperty("price", out _)))
+                    return (city, result);
+            }
+            if (ct.IsCancellationRequested) break;
+            await Task.Delay(500);
+        }
+        return (city, result);
+    }
+
+    // 'Россия, 0.7 л., 40%' -> страна, объём/вес, крепость
+    static (string Country, string Volume, string Abv) ParseSubtitle(string sub)
+    {
+        string country = "", volume = "", abv = "";
+        foreach (var p in sub.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0))
+        {
+            if (Regex.IsMatch(p, @"\d+(\.\d+)?\s*%")) abv = p;
+            else if (Regex.IsMatch(p, @"\d") && Regex.IsMatch(p, @"(л|г|кг|мл|шт)\.?$")) volume = p;
+            else if (country.Length == 0) country = p;
+        }
+        return (country, volume, abv);
+    }
+
+    // categories: Id категорий к сбору или null = все. Остановка (ct) — мягкая: собранное возвращается.
+    public static async Task<List<ParsedRow>> Scrape(bool show, List<string>? wanted, Action<string> log,
+                                                      Action<int, int> progress, CancellationToken ct)
+    {
+        var products = new Dictionary<string, ParsedRow>();
+        using var pw = await Playwright.CreateAsync();
+        IBrowserContext? ctx = null;
+        IPage? page = null;
+        foreach (var mode in show ? new[] { "show" } : new[] { "headless", "hidden" })
+        {
+            (ctx, page) = await BrowserHost.Launch(pw, "kb_profile", mode, log);
+            await ctx.AddCookiesAsync(new[]
+            {
+                new Cookie { Name = "userCityId", Value = CityId, Domain = "krasnoeibeloe.ru", Path = "/" },
+                new Cookie { Name = "isCityConfirmed", Value = "1", Domain = "krasnoeibeloe.ru", Path = "/" },
+                new Cookie { Name = "ageApproved", Value = "1", Domain = "krasnoeibeloe.ru", Path = "/" },
+            });
+            log($"Открываю каталог (режим: {mode})…");
+            if (await OpenPage(page, Base + "/catalog/", log, 1, "a[href*=\"/catalog/viski/\"]", mode == "show" ? 180 : 40)) break;
+            await ctx.CloseAsync();
+            ctx = null;
+            if (mode == "headless") log("Без окна сайт не открылся — пробую со скрытым окном.");
+        }
+        if (ctx == null || page == null)
+            throw new ParseException("Не удалось открыть каталог. Включите «Показывать окно браузера»; отладочные файлы — в " + BrowserHost.DataDir);
+        try
+        {
+            var known = Categories.ToDictionary(c => c.Id, c => c.Title);
+            var onSite = await page.EvaluateAsync<JsonElement>(JsCategories);
+            var cats = onSite.EnumerateArray()
+                .Select(e => (Slug: e[0].GetString() ?? "", Title: e[1].GetString() ?? ""))
+                .Where(c => c.Slug != "" && c.Slug != "index.php" && known.ContainsKey(c.Slug))
+                .Select(c => new ParseCat(c.Slug, c.Title)).ToList();
+            if (cats.Count == 0) cats = Categories.ToList();
+            if (wanted != null) cats = cats.Where(c => wanted.Contains(c.Id)).ToList();
+            log($"Категорий к сбору: {cats.Count}");
+
+            bool cityChecked = false;
+            for (int ci = 0; ci < cats.Count && !ct.IsCancellationRequested; ci++)
+            {
+                var (slug, title) = cats[ci];
+                log($"[{ci + 1}/{cats.Count}] {title}");
+                progress(ci, cats.Count);
+                var seenInCat = new HashSet<string>();
+                int pagesEst = 1;
+                for (int pnum = 1; pnum <= MaxPages && !ct.IsCancellationRequested; pnum++)
+                {
+                    string url = $"{Base}/catalog/{slug}/" + (pnum > 1 ? $"?PAGEN_1={pnum}" : "");
+                    if (!await OpenPage(page, url, log)) break;
+                    var items = (await page.EvaluateAsync<JsonElement>(JsItems)).EnumerateArray().ToList();
+                    if (items.Count == 0 && pnum == 1) { log("   нет товаров в этом городе"); break; }
+                    var fresh = items.Where(it => !seenInCat.Contains(PJson.Str(it, "id"))).ToList();
+                    if (fresh.Count == 0) break;            // сайт вернул уже виденную страницу -> конец категории
+                    pagesEst = Math.Max(pagesEst, Math.Max(pnum, await page.EvaluateAsync<int>(JsLastPage)));
+                    var (city, prices) = await WaitPrices(page, fresh.Select(it => PJson.Str(it, "id")).ToList(), ct);
+
+                    if (!cityChecked)
+                    {
+                        if (city != CityName) throw new ParseException($"Сайт показывает город «{city}», а не «{CityName}».");
+                        cityChecked = true;
+                        log($"   город подтверждён: {city}");
+                    }
+
+                    foreach (var it in fresh)
+                    {
+                        string id = PJson.Str(it, "id");
+                        seenInCat.Add(id);
+                        if (products.TryGetValue(id, out var row))
+                        {
+                            if (!row.Categories.Contains(title)) row.Categories.Add(title);
+                            continue;
+                        }
+                        prices.TryGetValue(id, out var p);
+                        string itemUrl = PJson.Str(it, "url");
+                        var path = Uri.TryCreate(itemUrl, UriKind.Absolute, out var u)
+                            ? u.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries) : Array.Empty<string>();
+                        var (country, volume, abv) = ParseSubtitle(PJson.Str(it, "sub"));
+                        var price = PJson.NumOf(p, "price");
+                        products[id] = new ParsedRow
+                        {
+                            Id = id, XmlId = PJson.Str(p, "xml_id"), Categories = { title },
+                            SubCat = path.Length > 3 ? path[2] : "", Name = PJson.Str(it, "name"),
+                            Country = country, Volume = volume, Abv = abv, Price = price,
+                            From = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("isPrefixPrice", out var ip) && ip.ValueKind == JsonValueKind.True,
+                            Hidden = price == null, Amount = PJson.Str(p, "amount"), Url = itemUrl,
+                        };
+                    }
+                    log($"   стр. {pnum}/{pagesEst}: +{fresh.Count} (всего товаров: {products.Count})");
+                    try { await Task.Delay(Random.Shared.Next(1500, 3000), ct); } catch (OperationCanceledException) { }
+                }
+            }
+            progress(cats.Count, cats.Count);
+        }
+        finally { await ctx.CloseAsync(); }
+        return products.Values.ToList();
+    }
+
+    public static byte[] Excel(List<ParsedRow> rows)
+    {
+        using var wb = new XLWorkbook();
+        var ws = wb.AddWorksheet("Цены");
+        string[] head = { "ID", "Код (xml_id)", "Категория", "Подкатегория", "Наименование", "Страна", "Объём/вес", "Крепость",
+                          "Цена, ₽", "Цена «от»", "Цена скрыта (акция)", "Остаток в городе", "Ссылка" };
+        for (int c = 0; c < head.Length; c++) ws.Cell(1, c + 1).Value = head[c];
+        int r = 1;
+        foreach (var x in rows.OrderBy(x => x.Categories[0], StringComparer.Ordinal).ThenBy(x => x.Name, StringComparer.Ordinal))
+        {
+            r++;
+            if (double.TryParse(x.Id, NumberStyles.Any, CultureInfo.InvariantCulture, out var idn)) ws.Cell(r, 1).Value = idn; else ws.Cell(r, 1).Value = x.Id;
+            ws.Cell(r, 2).Value = x.XmlId;
+            ws.Cell(r, 3).Value = string.Join(", ", x.Categories);
+            ws.Cell(r, 4).Value = x.SubCat;
+            ws.Cell(r, 5).Value = x.Name;
+            ws.Cell(r, 6).Value = x.Country;
+            ws.Cell(r, 7).Value = x.Volume;
+            ws.Cell(r, 8).Value = x.Abv;
+            if (x.Price is decimal p) ws.Cell(r, 9).Value = (double)p;
+            ws.Cell(r, 10).Value = x.From ? "да" : "";
+            ws.Cell(r, 11).Value = x.Hidden ? "да" : "";
+            ws.Cell(r, 12).Value = x.Amount;
+            ws.Cell(r, 13).Value = x.Url;
+        }
+        Style(ws, XLColor.FromHtml("#B5121B"), new double[] { 10, 10, 24, 22, 60, 14, 12, 10, 11, 9, 12, 11, 50 }, new[] { 9 }, r);
+
+        var info = wb.AddWorksheet("Инфо");
+        info.Cell(1, 1).Value = "Город"; info.Cell(1, 2).Value = CityName;
+        info.Cell(2, 1).Value = "Дата выгрузки"; info.Cell(2, 2).Value = DateTime.Now.ToString("dd.MM.yyyy HH:mm");
+        info.Cell(3, 1).Value = "Товаров"; info.Cell(3, 2).Value = rows.Count;
+        info.Cell(4, 1).Value = "С ценой"; info.Cell(4, 2).Value = rows.Count(x => !x.Hidden);
+        info.Cell(5, 1).Value = "Цена скрыта"; info.Cell(5, 2).Value = rows.Count(x => x.Hidden);
+        info.Cell(6, 1).Value = "Примечание"; info.Cell(6, 2).Value = "Цены акционных товаров сайт не показывает («узнать в магазине»).";
+        info.Column(1).Width = 16; info.Column(2).Width = 70;
+        return Save(wb);
+    }
+
+    internal static void Style(IXLWorksheet ws, XLColor fill, double[] widths, int[] priceCols, int lastRow)
+    {
+        var h = ws.Row(1);
+        h.Style.Font.Bold = true; h.Style.Font.FontColor = XLColor.White; h.Style.Fill.BackgroundColor = fill;
+        h.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center; h.Style.Alignment.WrapText = true;
+        for (int i = 0; i < widths.Length; i++) ws.Column(i + 1).Width = widths[i];
+        foreach (int c in priceCols) if (lastRow > 1) ws.Range(2, c, lastRow, c).Style.NumberFormat.Format = "#,##0.00";
+        ws.SheetView.FreezeRows(1);
+        ws.RangeUsed()?.SetAutoFilter();
+    }
+
+    internal static byte[] Save(XLWorkbook wb)
+    {
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+}
+
+// ---------- Бристоль (из файлов, сохранённых кнопкой в браузере) ----------
+sealed record BristolFile(string Id, string Title, int Count, string SavedAt, string City, string Path, DateTime Mtime, List<JsonElement> Products);
+
+static class BristolParser
+{
+    const string Base = "https://bristol.ru";
+    public const string CityName = "Петропавловск-Камчатский";
+
+    public static readonly ParseCat[] Categories =
+    {
+        new("294", "Сочная цена"), new("408", "Каталог скидок"), new("511", "День Рождения Бристоль"),
+        new("119", "Вино Россия"), new("118", "Вино импорт"), new("120", "Вино игристое"),
+        new("122", "Виски, Бурбон"), new("123", "Коньяк, Арманьяк"), new("121", "Водка, Настойка"),
+        new("124", "Ром, Джин, Текила"), new("125", "Аперитив, Ликер, Бальзам, Вермут"),
+        new("126", "Пиво импорт"), new("127", "Пиво Россия"), new("128", "Коктейли"), new("129", "Сок, Вода"),
+        new("130", "Чай и кофе"), new("131", "Бакалея"), new("132", "Мясо, рыба"),
+        new("133", "Консервация, готовая еда"), new("135", "Молочные продукты, сыр, яйца"),
+        new("134", "Фрукты, овощи"), new("136", "Замороженная продукция"), new("137", "Кондитерские изделия"),
+        new("138", "Снэки"), new("364", "Для детей"), new("141", "Товары для животных"),
+        new("142", "Промтовары"), new("139", "Iqos, Lil, Glo, Leme"),
+    };
+
+    static readonly Dictionary<string, string> PriceTypes = new()
+    {
+        ["regular"] = "обычная", ["promo"] = "акция", ["one_price_yellow_to"] = "ВАУ (цена «до»)",
+        ["promo_one_price_yellow"] = "жёлтый ценник", ["two_prices_yellow"] = "скидка (было/стало)",
+    };
+
+    public static string DefaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+    // Читает bristol_*.json из папки; для каждой категории берётся самый свежий файл.
+    public static Dictionary<string, BristolFile> LoadFiles(string folder)
+    {
+        var found = new Dictionary<string, BristolFile>();
+        if (!Directory.Exists(folder)) return found;
+        var known = Categories.ToDictionary(c => c.Id, c => c.Title);
+        foreach (var path in Directory.GetFiles(folder, "bristol_*.json"))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                var d = doc.RootElement;
+                if (PJson.Str(d, "source") != "bristol-bookmarklet") continue;
+                string cid = PJson.Str(d, "category_id");
+                var mtime = File.GetLastWriteTimeUtc(path);
+                if (found.TryGetValue(cid, out var old) && old.Mtime >= mtime) continue;
+                var prods = d.TryGetProperty("products", out var pa) && pa.ValueKind == JsonValueKind.Array
+                    ? pa.EnumerateArray().Select(x => x.Clone()).ToList() : new List<JsonElement>();
+                string title = PJson.Str(d, "category_name");
+                if (title.Length == 0) title = known.GetValueOrDefault(cid, cid);
+                found[cid] = new BristolFile(cid, title, prods.Count, PJson.Str(d, "saved_at"), PJson.Str(d, "city"), path, mtime, prods);
+            }
+            catch { }
+        }
+        return found;
+    }
+
+    public static List<ParsedRow> Rows(Dictionary<string, BristolFile> found, List<string>? onlyIds)
+    {
+        var known = Categories.ToDictionary(c => c.Id, c => c.Title);
+        var products = new Dictionary<string, ParsedRow>();
+        foreach (var (cid, info) in found)
+        {
+            if (onlyIds != null && !onlyIds.Contains(cid)) continue;
+            string title = known.GetValueOrDefault(cid, info.Title);
+            foreach (var p in info.Products)
+            {
+                string pid = PJson.Str(p, "id");
+                if (products.TryGetValue(pid, out var row))
+                {
+                    if (!row.Categories.Contains(title)) row.Categories.Add(title);
+                    continue;
+                }
+                var pr = p.TryGetProperty("prices", out var pp) ? pp : default;
+                products[pid] = new ParsedRow
+                {
+                    Id = pid, Name = PJson.Str(p, "name"), Country = PJson.Str(p, "country"), Categories = { title },
+                    Type = PJson.Str(pr, "type"),
+                    Regular = PJson.NumOf(pr, "regular_price"), Promo = PJson.NumOf(pr, "promo_price"),
+                    PriceTo = PJson.NumOf(pr, "price_to"), Dco = PJson.NumOf(pr, "dco_price"),
+                    Remnants = PJson.IntOf(p, "remnants"), Shops = PJson.IntOf(p, "shops"),
+                    Stickers = PJson.Str(p, "stickers"), Url = $"{Base}/product/{pid}",
+                };
+            }
+        }
+        return products.Values.ToList();
+    }
+
+    public static byte[] Excel(List<ParsedRow> rows)
+    {
+        using var wb = new XLWorkbook();
+        var ws = wb.AddWorksheet("Цены");
+        string[] head = { "ID", "Категория", "Наименование", "Страна", "Тип цены", "Обычная, ₽", "Акция, ₽", "Цена «до» (ВАУ), ₽",
+                          "Цена «2 по…», ₽", "Итоговая, ₽", "Остаток", "Магазинов", "Стикеры", "Ссылка" };
+        for (int c = 0; c < head.Length; c++) ws.Cell(1, c + 1).Value = head[c];
+        int r = 1;
+        foreach (var x in rows.OrderBy(x => x.Categories[0], StringComparer.Ordinal).ThenBy(x => x.Name, StringComparer.Ordinal))
+        {
+            r++;
+            if (double.TryParse(x.Id, NumberStyles.Any, CultureInfo.InvariantCulture, out var idn)) ws.Cell(r, 1).Value = idn; else ws.Cell(r, 1).Value = x.Id;
+            ws.Cell(r, 2).Value = string.Join(", ", x.Categories);
+            ws.Cell(r, 3).Value = x.Name;
+            ws.Cell(r, 4).Value = x.Country;
+            ws.Cell(r, 5).Value = PriceTypes.GetValueOrDefault(x.Type, x.Type);
+            if (x.Regular is decimal a) ws.Cell(r, 6).Value = (double)a;
+            if (x.Promo is decimal b) ws.Cell(r, 7).Value = (double)b;
+            if (x.PriceTo is decimal c2) ws.Cell(r, 8).Value = (double)c2;
+            if (x.Dco is decimal d) ws.Cell(r, 9).Value = (double)d;
+            if ((x.Promo ?? x.Regular ?? x.PriceTo ?? x.Dco) is decimal fin) ws.Cell(r, 10).Value = (double)fin;
+            if (x.Remnants is int rm) ws.Cell(r, 11).Value = rm;
+            if (x.Shops is int sh) ws.Cell(r, 12).Value = sh;
+            ws.Cell(r, 13).Value = x.Stickers;
+            ws.Cell(r, 14).Value = x.Url;
+        }
+        KbParser.Style(ws, XLColor.FromHtml("#E31E23"), new double[] { 9, 24, 60, 14, 22, 11, 11, 13, 12, 11, 9, 10, 18, 34 },
+                       new[] { 6, 7, 8, 9, 10 }, r);
+
+        var info = wb.AddWorksheet("Инфо");
+        var lines = new[]
+        {
+            ("Сеть", "Бристоль"), ("Город", CityName), ("Дата выгрузки", DateTime.Now.ToString("dd.MM.yyyy HH:mm")),
+            ("Товаров", rows.Count.ToString()),
+            ("Цена «до» (ВАУ)", "Сайт показывает «ВАУ» вместо цены; в данных страницы есть верхняя граница — «до N ₽»."),
+            ("Итоговая", "Акционная, иначе обычная, иначе «до», иначе «2 по…»."),
+        };
+        for (int i = 0; i < lines.Length; i++) { info.Cell(i + 1, 1).Value = lines[i].Item1; info.Cell(i + 1, 2).Value = lines[i].Item2; }
+        info.Column(1).Width = 18; info.Column(2).Width = 90;
+        return KbParser.Save(wb);
+    }
+
+    // Кнопка для браузера: вшитая страница bookmarklet.html → во временную папку и в браузер.
+    public static string ExtractBookmarklet()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "PriceTagOcr-bookmarklet.html");
+        using var s = typeof(BristolParser).Assembly.GetManifestResourceStream("bookmarklet.html")
+                      ?? throw new ParseException("Страница кнопки не найдена в программе.");
+        using var f = File.Create(path);
+        s.CopyTo(f);
+        return path;
+    }
+}
+
+// ---------- запуск: общий для окна и сервера ----------
+static class ParserRunner
+{
+    public static readonly SemaphoreSlim Gate = new(1, 1);     // один сбор за раз на этом ПК
+
+    // folder — папка с bristol_*.json (для Бристоля). Возвращает Excel и итоговую строку.
+    public static async Task<(byte[] Xlsx, string Summary)> Run(ParseOptions o, string? folder, Action<string> log,
+                                                                Action<int, int> progress, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (o.Network == "bristol")
+        {
+            var found = BristolParser.LoadFiles(folder ?? BristolParser.DefaultFolder);
+            if (found.Count == 0) throw new ParseException("Не найдено файлов bristol_*.json. Соберите категории кнопкой в браузере.");
+            foreach (var (_, i) in found.OrderBy(x => x.Key)) log($"  {i.Title}: {i.Count} тов. ({i.City})");
+            var rows = BristolParser.Rows(found, o.Categories);
+            progress(1, 1);
+            return (BristolParser.Excel(rows), $"Бристоль: {rows.Count} товаров из {found.Count} файлов.");
+        }
+        var kb = await KbParser.Scrape(o.Show, o.Categories, log, progress, ct);
+        string note = ct.IsCancellationRequested ? " (остановлено — сохранено собранное)" : "";
+        return (KbParser.Excel(kb), $"Красное&Белое: {kb.Count} товаров за {sw.Elapsed.TotalMinutes:0.0} мин{note}.");
+    }
+}

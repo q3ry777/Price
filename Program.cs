@@ -62,7 +62,7 @@ record Row(string File, string Name, decimal? Price, string Code, Bx? Box = null
 record Chain(string Name, int Col);
 record ChainRows(Chain Chain, List<Row> Rows);
 
-class MainForm : Form
+partial class MainForm : Form
 {
     internal static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PriceTagOcr", "settings.json");
@@ -252,6 +252,7 @@ class MainForm : Form
         tbKey.TextChanged += (_, _) => Server.Key = tbKey.Text.Trim();
         cbRole.SelectedIndexChanged += (_, _) => ApplyRole();
         InitCheckTab();
+        InitParserTab();
         btnTest.Click += async (_, _) =>
         {
             btnTest.Enabled = false;
@@ -411,9 +412,11 @@ class MainForm : Form
 
         var p1 = new TabPage("Ценники → Excel") { UseVisualStyleBackColor = true };
         var p2 = new TabPage("Проверка цен по ссылкам") { UseVisualStyleBackColor = true };
-        root.Location = new Point(S(6), S(6)); chkRoot.Location = new Point(S(6), S(6));
-        p1.Controls.Add(root); p2.Controls.Add(chkRoot);
-        tabs.TabPages.Add(p1); tabs.TabPages.Add(p2);
+        var p3 = new TabPage("Парсер сетей") { UseVisualStyleBackColor = true };
+        var parserRoot = BuildParserTab(k);
+        root.Location = new Point(S(6), S(6)); chkRoot.Location = new Point(S(6), S(6)); parserRoot.Location = new Point(S(6), S(6));
+        p1.Controls.Add(root); p2.Controls.Add(chkRoot); p3.Controls.Add(parserRoot);
+        tabs.TabPages.Add(p1); tabs.TabPages.Add(p2); tabs.TabPages.Add(p3);
         tabs.Location = new Point(0, 0);
         Controls.Add(tabs);
         // размер вкладок — по содержимому первой (вторая подгоняется под ту же ширину)
@@ -422,8 +425,10 @@ class MainForm : Form
             var a = root.GetPreferredSize(Size.Empty);
             chkRoot.MinimumSize = new Size(a.Width, 0);
             var b = chkRoot.GetPreferredSize(Size.Empty);
+            parserRoot.MinimumSize = new Size(a.Width, 0);
+            var c = parserRoot.GetPreferredSize(Size.Empty);
             int dw = tabs.Width - tabs.DisplayRectangle.Width, dh = tabs.Height - tabs.DisplayRectangle.Height;
-            tabs.Size = new Size(Math.Max(a.Width, b.Width) + S(14) + dw, Math.Max(a.Height, b.Height) + S(14) + dh);
+            tabs.Size = new Size(Math.Max(a.Width, b.Width) + S(14) + dw, Math.Max(a.Height, Math.Max(b.Height, c.Height)) + S(14) + dh);
         };
         ResumeLayout(true);
     }
@@ -704,6 +709,7 @@ class MainForm : Form
         dtp.Value = DateTime.TryParseExact(saved.GetValueOrDefault("date", ""), "yyyy-MM-dd",
                         System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d)
                     ? d : DateTime.Today.AddDays(-7);
+        LoadParserSettings();
     }
 
     void SaveSettings()
@@ -728,6 +734,7 @@ class MainForm : Form
         saved["vlmModel"] = cbVlm.Text.Trim();
         saved["useDate"] = chkDate.Checked ? "1" : "0";
         saved["date"] = dtp.Value.ToString("yyyy-MM-dd");
+        SaveParserSettings();
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
