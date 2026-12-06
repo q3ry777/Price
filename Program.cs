@@ -82,7 +82,7 @@ partial class MainForm : Form
     readonly CheckBox chkAutoUpd = new() { Text = "Проверять обновления при запуске", AutoSize = true, Checked = true };
     readonly CheckBox chkAutostart = new() { Text = "Запускать вместе с Windows", AutoSize = true };
     readonly CheckBox chkReview = new() { Text = "Проверять сомнительные перед сохранением", AutoSize = true, Checked = true };
-    readonly ComboBox cbRole = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 250 };
+    readonly SegControl cbRole = new();
     readonly TextBox tbServer = new() { Width = 190, PlaceholderText = "IP сервера, напр. 192.168.1.10" };
     readonly TextBox tbKey = new() { Width = 120, PlaceholderText = "Ключ доступа" };
     readonly Button btnTest = new() { Text = "Проверить связь" };
@@ -105,6 +105,7 @@ partial class MainForm : Form
     readonly Button btnChkOut = new() { Text = "Выбрать…" };
     readonly Button btnCheck = new() { Text = "Проверить цены" };
     readonly ThemedProgress pbChk = new();
+    readonly StatTiles tiles = new();
     readonly Label lblChk = new() { Text = "Готов" };
     readonly Label lbl = new() { Dock = DockStyle.Fill, Text = "Готов", TextAlign = ContentAlignment.MiddleLeft };
     Dictionary<string, string> saved = new();
@@ -335,57 +336,69 @@ partial class MainForm : Form
         void Fix(Control c, int w) { c.Dock = DockStyle.None; c.Width = S(w); c.Anchor = AnchorStyles.Left; c.Margin = new Padding(S(3)); }
         void Btn(Button b) { b.Dock = DockStyle.None; b.AutoSize = true; b.MinimumSize = new Size(S(130), 0); b.Anchor = AnchorStyles.Left; b.Margin = new Padding(S(3)); }
 
-        const int field = 560;
-        Fix(tbTpl, field); Fix(tbOut, field); Fix(cbFolders, 220); Fix(tbIn, field - 226);
+        const int field = 560, fld = 300;
+        Fix(tbTpl, fld); Fix(tbOut, fld); Fix(cbFolders, fld); Fix(tbIn, fld);
         Btn(btnTpl); Btn(btnIn); Btn(btnOut); Btn(btnUpd);
         btnTpl.Text = "Выбрать…"; btnOut.Text = "Выбрать…";
-        Fix(dtp, 120); Fix(cbMode, 330); Fix(cbVlm, 230); Fix(cbRole, 250); Fix(tbServer, 150); Fix(tbKey, 90); Fix(tbToken, field);
+        Fix(dtp, 120); Fix(cbMode, fld); Fix(cbVlm, 200); Fix(cbRole, fld); Fix(tbServer, 130); Fix(tbKey, 90); Fix(tbToken, 260);
         btnVlmOff.AutoSize = true; btnVlmOff.Margin = new Padding(S(3));
-        lblSrv.MaximumSize = new Size(S(760), 0); lblSrv.Margin = new Padding(S(3));
+        lblSrv.MaximumSize = new Size(S(440), 0); lblSrv.Margin = new Padding(S(3));
 
         cbFolders.Items.AddRange(new object[] { "Одна папка для всех сетей", "Отдельная папка для каждой сети" });
         cbFolders.SelectedIndex = 0;
         cbMode.Items.AddRange(new object[] { "Обычное распознавание", "Точный режим — только для проблемных фото", "Точный режим — для всех фото (медленно)" });
         cbMode.SelectedIndex = 1;
-        cbRole.Items.AddRange(new object[] { "Обработка на этом ПК", "Сервер для других ПК", "Клиент — обработка на сервере" });
+        cbRole.Items.AddRange(new object[] { "На этом ПК", "Сервер", "Клиент" });
         cbRole.SelectedIndex = 0;
 
         var files = Grid(3);
         files.Controls.Add(L("Шаблон:"), 0, 0); files.Controls.Add(tbTpl, 1, 0); files.Controls.Add(btnTpl, 2, 0);
-        files.Controls.Add(L("Фото:"), 0, 1); files.Controls.Add(Row(cbFolders, tbIn), 1, 1); files.Controls.Add(btnIn, 2, 1);
-        files.Controls.Add(L("Результат:"), 0, 2); files.Controls.Add(tbOut, 1, 2); files.Controls.Add(btnOut, 2, 2);
-        files.Controls.Add(Row(chkDate, dtp), 1, 3);
+        files.Controls.Add(L("Фото:"), 0, 1); files.Controls.Add(tbIn, 1, 1); files.Controls.Add(btnIn, 2, 1);
+        files.Controls.Add(cbFolders, 1, 2);
+        files.Controls.Add(L("Результат:"), 0, 3); files.Controls.Add(tbOut, 1, 3); files.Controls.Add(btnOut, 2, 3);
+        files.Controls.Add(Row(chkDate, dtp), 1, 4);
 
         var rec = Grid(2);
         rec.Controls.Add(L("Точность:"), 0, 0); rec.Controls.Add(cbMode, 1, 0);
         chkVlm.Margin = new Padding(S(3), S(4), S(6), S(4)); chkVlm.Anchor = AnchorStyles.Left;
         rec.Controls.Add(chkVlm, 0, 1); rec.Controls.Add(Row(cbVlm, btnVlmOff), 1, 1);
-        var opts = Row(chkReview, chkTodo, chkPics);
+        var opts = Grid(1);
+        foreach (var c in new Control[] { chkReview, chkTodo, chkPics }) { c.Margin = new Padding(S(3), S(2), S(3), S(2)); opts.Controls.Add(c); }
         rec.Controls.Add(opts, 0, 2); rec.SetColumnSpan(opts, 2);
 
         var net = Grid(2);
-        net.Controls.Add(L("Режим:"), 0, 0);
+        net.Controls.Add(L("Режим:"), 0, 0); net.Controls.Add(cbRole, 1, 0);
         btnTest.AutoSize = true; btnTest.Margin = new Padding(S(6), S(3), S(3), S(3));
-        net.Controls.Add(Row(cbRole, L("Сервер:"), tbServer, L("Ключ:"), tbKey, btnTest), 1, 0);
-        net.Controls.Add(lblSrv, 1, 1);
+        net.Controls.Add(L("Сервер:"), 0, 1); net.Controls.Add(Row(tbServer, L("Ключ:"), tbKey, btnTest), 1, 1);
+        net.Controls.Add(lblSrv, 1, 2);
 
         var app = Grid(1);
         app.Controls.Add(Row(chkAutoUpd, chkAutostart), 0, 0);
         app.Controls.Add(Row(tbToken, btnUpd), 0, 1);
 
-        btnStart.Dock = DockStyle.Fill; btnStart.Height = S(40); btnStart.Margin = new Padding(0, S(2), 0, S(6));
+        btnStart.Dock = DockStyle.Fill; btnStart.Height = S(40); btnStart.Margin = new Padding(0, S(2), 0, S(8));
         btnStart.Font = new Font(Font.FontFamily, Font.Size + 1.5f, FontStyle.Bold);
-        pb.Dock = DockStyle.Fill; pb.Height = S(16); pb.Margin = new Padding(0, 0, 0, S(4));
-        lbl.Dock = DockStyle.Fill; lbl.AutoSize = false; lbl.Height = S(40); lbl.TextAlign = ContentAlignment.TopLeft; lbl.Margin = Padding.Empty;
+        pb.Dock = DockStyle.Fill; pb.Height = S(16); pb.Margin = new Padding(0, 0, 0, S(6));
+        lbl.Dock = DockStyle.Fill; lbl.AutoSize = false; lbl.Height = S(44); lbl.TextAlign = ContentAlignment.TopLeft; lbl.Margin = Padding.Empty;
+        tiles.Dock = DockStyle.Fill; tiles.Height = S(58); tiles.Margin = new Padding(0, S(4), 0, 0);
+        var run = Grid(1);
+        run.MinimumSize = new Size(S(470), 0);
+        run.Controls.Add(btnStart, 0, 0);
+        run.Controls.Add(pb, 0, 1);
+        run.Controls.Add(lbl, 0, 2);
+        run.Controls.Add(tiles, 0, 3);
 
-        var root = Grid(1);
-        root.Controls.Add(Box("Файлы", files), 0, 0);
-        root.Controls.Add(Box("Распознавание", rec), 0, 1);
-        root.Controls.Add(Box("Работа в сети", net), 0, 2);
-        root.Controls.Add(Box("Программа", app), 0, 3);
-        root.Controls.Add(btnStart, 0, 4);
-        root.Controls.Add(pb, 0, 5);
-        root.Controls.Add(lbl, 0, 6);
+        var left = Grid(1);
+        left.Controls.Add(Box("Файлы", files), 0, 0);
+        left.Controls.Add(Box("Распознавание", rec), 0, 1);
+        left.Margin = new Padding(0, 0, S(14), 0);
+        var right = Grid(1);
+        right.Controls.Add(Box("Работа в сети", net), 0, 0);
+        right.Controls.Add(Box("Ход работы", run), 0, 1);
+        right.Controls.Add(Box("Программа", app), 0, 2);
+        var root = Grid(2);
+        root.Controls.Add(left, 0, 0);
+        root.Controls.Add(right, 1, 0);
 
         // --- вкладка «Проверка цен по ссылкам» ---
         Fix(tbChkIn, field); Fix(tbChkOut, field); Btn(btnChkIn); Btn(btnChkOut);
@@ -603,13 +616,13 @@ partial class MainForm : Form
         }
         finally { try { File.Delete(zip); } catch { } }
 
-        pb.Maximum = Math.Max(1, files.Count); pb.Value = 0;
+        pb.Maximum = Math.Max(1, files.Count); pb.Value = 0; tiles.Set(0, files.Count);
         bool reviewed = false;
         while (true)
         {
             await Task.Delay(1000);
             var st = JsonSerializer.Deserialize<JobStatus>(await Client.Text(await http.GetAsync($"job/{id}")), Net.Json)!;
-            pb.Value = Math.Min(pb.Maximum, st.Done);
+            pb.Value = Math.Min(pb.Maximum, st.Done); tiles.Set(st.Done, st.Total);
             lbl.Text = $"Сервер: {st.Done} / {st.Total} фото. {st.Message}";
             switch (st.State)
             {
@@ -986,9 +999,9 @@ partial class MainForm : Form
                 }
 
                 int total = jobs.Photos.Count;
-                pb.Maximum = total; pb.Value = 0;
+                pb.Maximum = total; pb.Value = 0; tiles.Set(0, total);
                 var rec = await Pipeline.Recognize(jobs.Photos, (OcrMode)Math.Max(0, cbMode.SelectedIndex), vlmModel,
-                    n => BeginInvoke(() => { pb.Value = n; lbl.Text = $"{n} / {total}"; }));
+                    n => BeginInvoke(() => { pb.Value = n; tiles.Set(n, total); lbl.Text = $"{n} / {total}"; }));
 
                 lbl.Text = "Сопоставление с Лист2…";
                 bool todo = chkTodo.Checked, pics = chkPics.Checked;

@@ -28,6 +28,7 @@ static class Theme
             case TabPage tp: tp.UseVisualStyleBackColor = false; tp.BackColor = Bg; break;
             case TabControl tc: StyleTabs(tc); break;
             case Button b: StyleButton(b); break;
+            case TextBox tb when tb.Tag as string == "log": break;
             case TextBox tb: tb.BorderStyle = BorderStyle.FixedSingle; tb.BackColor = Color.White; tb.ForeColor = Ink; break;
             case ComboBox cb: cb.FlatStyle = FlatStyle.Flat; cb.BackColor = Color.White; cb.ForeColor = Ink; break;
             case CheckedListBox cl: cl.BorderStyle = BorderStyle.FixedSingle; cl.ForeColor = Ink; break;
@@ -51,6 +52,13 @@ static class Theme
             b.EnabledChanged += (_, _) => Paint();
             b.FlatAppearance.MouseOverBackColor = AccentDark;
             b.FlatAppearance.MouseDownBackColor = AccentDark;
+        }
+        else if (b.Tag as string == "outline")
+        {
+            b.Font = new Font(b.Font, FontStyle.Bold);
+            b.BackColor = Color.White; b.ForeColor = Accent;
+            b.FlatAppearance.BorderColor = Accent;
+            b.FlatAppearance.MouseOverBackColor = Hover;
         }
         else
         {

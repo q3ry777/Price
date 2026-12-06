@@ -6,14 +6,9 @@ using System.Text.Json;
 // клиент — задание уходит на сервер (браузер нужен только там), Excel сохраняется на клиенте.
 partial class MainForm
 {
-    sealed record CatItem(string Id, string Title)
-    {
-        public string Suffix = "";
-        public override string ToString() => Title + Suffix;
-    }
-
-    readonly ComboBox cbPNet = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly CheckedListBox clbPCats = new() { CheckOnClick = true, IntegralHeight = false };
+    readonly SegControl cbPNet = new();
+    readonly ChipList chipsP = new();
+    readonly Panel chipHost = new() { AutoScroll = true, BackColor = Color.White };
     readonly Button btnPAll = new() { Text = "Выбрать все" };
     readonly Button btnPNone = new() { Text = "Снять все" };
     readonly Button btnPRefresh = new() { Text = "Обновить категории" };
@@ -29,7 +24,8 @@ partial class MainForm
     readonly Button btnPStop = new() { Text = "Стоп", Enabled = false };
     readonly ThemedProgress pbP = new();
     readonly Label lblP = new() { Text = "Готов" };
-    readonly TextBox tbPLog = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
+    readonly Panel logHost = new() { BackColor = ColorTranslator.FromHtml("#14202B") };
+    readonly TextBox tbPLog = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Tag = "log" };
     GroupBox? gbBristol;
     CancellationTokenSource? pCts;
     string pRemoteId = "";
@@ -44,66 +40,84 @@ partial class MainForm
             foreach (var c in cs) f.Controls.Add(c);
             return f;
         }
+        TableLayoutPanel Grid(int cols) => new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = cols, Margin = Padding.Empty };
         GroupBox Box(string title, Control inner)
         {
             var g = new CardBox { Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
-                                   Padding = new Padding(S(8), S(4), S(8), S(6)), Margin = new Padding(0, 0, 0, S(6)) };
-            inner.Location = new Point(S(8), S(20));
+                                  Padding = new Padding(S(8), S(4), S(8), S(6)), Margin = new Padding(0, 0, 0, S(12)) };
+            inner.Location = new Point(S(8), S(22));
             g.Controls.Add(inner);
             return g;
         }
         void Fix(Control c, int w) { c.Width = S(w); c.Margin = new Padding(S(3)); }
-        void Btn(Button b) { b.AutoSize = true; b.MinimumSize = new Size(S(110), 0); b.Margin = new Padding(S(3)); }
+        void Btn(Button b) { b.AutoSize = true; b.MinimumSize = new Size(S(110), S(32)); b.Margin = new Padding(S(3)); }
 
-        cbPNet.Items.AddRange(new object[] { "Красное&Белое (сайт, автоматически)", "Бристоль (из файлов с кнопки в браузере)" });
+        cbPNet.Items.AddRange(new object[] { "Красное&Белое", "Бристоль" });
         cbPNet.SelectedIndex = 0;
-        Fix(cbPNet, 330); Fix(tbPDir, 420); Fix(tbPOut, 560);
+        cbPNet.Width = S(500); cbPNet.Margin = new Padding(S(3));
+        Fix(tbPDir, 330); Fix(tbPOut, 340);
         foreach (var b in new[] { btnPAll, btnPNone, btnPRefresh, btnPDir, btnPScan, btnPBookmark, btnPOut }) Btn(b);
-        btnPStart.Height = S(36); btnPStart.Width = S(130); btnPStart.Margin = new Padding(S(3), S(6), S(3), S(6));
-        btnPStop.Height = S(36); btnPStop.Width = S(90); btnPStop.Margin = new Padding(S(3), S(6), S(3), S(6));
-        clbPCats.Size = new Size(S(560), S(180)); clbPCats.Margin = new Padding(S(3));
-        pbP.Size = new Size(S(560), S(16)); pbP.Margin = new Padding(S(3));
-        lblP.AutoSize = true; lblP.MaximumSize = new Size(S(760), 0); lblP.Margin = new Padding(S(3));
-        tbPLog.Size = new Size(S(560), S(110)); tbPLog.Margin = new Padding(S(3));
+        btnPBookmark.Tag = "outline";
+        btnPStart.Height = S(40); btnPStart.Width = S(150); btnPStart.Margin = new Padding(S(3), S(2), S(3), S(6));
+        btnPStop.Height = S(40); btnPStop.Width = S(100); btnPStop.Margin = new Padding(S(3), S(2), S(3), S(6));
 
-        var what = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Margin = Padding.Empty };
-        what.Controls.Add(Row(L("Сеть:"), cbPNet), 0, 0);
+        chipHost.Size = new Size(S(500), S(230)); chipHost.Margin = new Padding(S(3));
+        chipsP.Location = Point.Empty; chipsP.Width = S(500) - SystemInformation.VerticalScrollBarWidth;
+        chipHost.Controls.Add(chipsP);
+
+        pbP.Size = new Size(S(460), S(16)); pbP.Margin = new Padding(S(3));
+        lblP.AutoSize = true; lblP.MaximumSize = new Size(S(460), 0); lblP.Margin = new Padding(S(3));
+        lblPFiles.MaximumSize = new Size(S(440), 0); lblPFiles.Margin = new Padding(S(3));
+        logHost.Size = new Size(S(460), S(170)); logHost.Margin = new Padding(S(3)); logHost.Padding = new Padding(S(10));
+        tbPLog.Dock = DockStyle.Fill; tbPLog.BorderStyle = BorderStyle.None;
+        tbPLog.BackColor = logHost.BackColor; tbPLog.ForeColor = ColorTranslator.FromHtml("#C9D3DD");
+        tbPLog.Font = new Font("Consolas", 9f);
+        logHost.Controls.Add(tbPLog);
+
+        var what = Grid(1);
+        what.Controls.Add(cbPNet, 0, 0);
         what.Controls.Add(chkPShow, 0, 1);
-        what.Controls.Add(clbPCats, 0, 2);
+        what.Controls.Add(chipHost, 0, 2);
         what.Controls.Add(Row(btnPAll, btnPNone, btnPRefresh), 0, 3);
 
-        var br = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Margin = Padding.Empty };
+        var br = Grid(1);
         br.Controls.Add(Row(tbPDir, btnPDir), 0, 0);
         br.Controls.Add(Row(btnPBookmark, btnPScan), 0, 1);
         br.Controls.Add(lblPFiles, 0, 2);
-        var note = new Label
+        br.Controls.Add(new Label
         {
-            AutoSize = true, MaximumSize = new Size(S(560), 0), ForeColor = Color.DimGray, Margin = new Padding(S(3)),
+            AutoSize = true, MaximumSize = new Size(S(440), 0), ForeColor = Color.DimGray, Margin = new Padding(S(3)),
             Text = "Сайт Бристоля блокирует автосбор. Один раз добавьте «Кнопку для браузера» на панель закладок (Firefox), " +
                    "затем на bristol.ru выберите Петропавловск-Камчатский, откройте категорию и нажмите закладку — " +
                    "файл bristol_*.json сохранится в «Загрузки». Повторите для нужных категорий и нажмите «Старт».",
-        };
-        br.Controls.Add(note, 0, 3);
+        }, 0, 3);
         gbBristol = Box("Бристоль — файлы, сохранённые кнопкой", br);
 
-        var res = Row(tbPOut, btnPOut);
+        var run = Grid(1);
+        run.Controls.Add(Row(btnPStart, btnPStop), 0, 0);
+        run.Controls.Add(pbP, 0, 1);
+        run.Controls.Add(lblP, 0, 2);
+        run.Controls.Add(logHost, 0, 3);
 
-        var root = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Margin = Padding.Empty };
-        root.Controls.Add(Box("Что собирать", what), 0, 0);
-        root.Controls.Add(gbBristol, 0, 1);
-        root.Controls.Add(Box("Куда сохранить", res), 0, 2);
-        root.Controls.Add(Row(btnPStart, btnPStop), 0, 3);
-        root.Controls.Add(pbP, 0, 4);
-        root.Controls.Add(lblP, 0, 5);
-        root.Controls.Add(tbPLog, 0, 6);
+        var left = Grid(1);
+        left.Controls.Add(Box("Что собирать", what), 0, 0);
+        left.Controls.Add(Box("Куда сохранить", Row(tbPOut, btnPOut)), 0, 1);
+        left.Margin = new Padding(0, 0, S(14), 0);
+        var right = Grid(1);
+        right.Controls.Add(gbBristol, 0, 0);
+        right.Controls.Add(Box("Ход сбора", run), 0, 1);
+
+        var root = Grid(2);
+        root.Controls.Add(left, 0, 0);
+        root.Controls.Add(right, 1, 0);
         return root;
     }
 
     void InitParserTab()
     {
         cbPNet.SelectedIndexChanged += (_, _) => FillParserCats();
-        btnPAll.Click += (_, _) => { for (int i = 0; i < clbPCats.Items.Count; i++) clbPCats.SetItemChecked(i, true); };
-        btnPNone.Click += (_, _) => { for (int i = 0; i < clbPCats.Items.Count; i++) clbPCats.SetItemChecked(i, false); };
+        btnPAll.Click += (_, _) => chipsP.SetAll(true);
+        btnPNone.Click += (_, _) => chipsP.SetAll(false);
         btnPDir.Click += (_, _) =>
         {
             using var d = new FolderBrowserDialog { Description = "Папка с файлами bristol_*.json", SelectedPath = BristolDir() };
@@ -191,29 +205,31 @@ partial class MainForm
         if (gbBristol != null) gbBristol.Visible = br;
         chkPShow.Visible = !br;
         btnPRefresh.Visible = !br;
-        clbPCats.Items.Clear();
-        foreach (var c in br ? BristolParser.Categories : KbParser.Categories) clbPCats.Items.Add(new CatItem(c.Id, c.Title), true);
+        chipsP.Items.Clear();
+        foreach (var c in br ? BristolParser.Categories : KbParser.Categories) chipsP.Items.Add(new ChipItem(c.Id, c.Title));
         if (!br)
-            foreach (var c in SavedNewKbCats()) clbPCats.Items.Add(new CatItem(c.Id, c.Title) { Suffix = "  — новая" }, true);
+            foreach (var c in SavedNewKbCats()) chipsP.Items.Add(new ChipItem(c.Id, c.Title) { IsNew = true });
+        chipsP.Rebuild();
         if (br) ScanBristol();
     }
 
     // Какие категории Бристоля уже сохранены кнопкой: у найденных — число товаров, отмечены только они.
+    // Файлы категорий, которых нет в списке программы, добавляются с пометкой «новая».
     void ScanBristol()
     {
         if (!ParserIsBristol) return;
         var found = BristolParser.LoadFiles(BristolDir());
-        for (int i = 0; i < clbPCats.Items.Count; i++)
+        chipsP.Items.RemoveAll(i => i.IsNew);
+        foreach (var it in chipsP.Items)
         {
-            var it = (CatItem)clbPCats.Items[i];
-            it.Suffix = found.TryGetValue(it.Id, out var f) ? $" — {f.Count} тов." : " — нет файла";
-            clbPCats.Items[i] = it;
-            clbPCats.SetItemChecked(i, found.ContainsKey(it.Id));
+            bool has = found.TryGetValue(it.Id, out var ff);
+            it.Suffix = has ? $" · {ff!.Count}" : " · нет файла";
+            it.Checked = has;
         }
-        for (int i = clbPCats.Items.Count - 1; i >= 0; i--)
-            if (BristolParser.Categories.All(c => c.Id != ((CatItem)clbPCats.Items[i]).Id)) clbPCats.Items.RemoveAt(i);
-        var fresh = found.Values.Where(f => BristolParser.Categories.All(c => c.Id != f.Id)).OrderBy(f => f.Title).ToList();
-        foreach (var f in fresh) clbPCats.Items.Add(new CatItem(f.Id, f.Title) { Suffix = $"  — новая, {f.Count} тов." }, true);
+        var builtin = BristolParser.Categories.Select(c => c.Id).ToHashSet();
+        var fresh = found.Values.Where(x => !builtin.Contains(x.Id)).OrderBy(x => x.Title).ToList();
+        foreach (var x in fresh) chipsP.Items.Add(new ChipItem(x.Id, x.Title) { IsNew = true, Suffix = $" · {x.Count} — новая" });
+        chipsP.Rebuild();
         lblPFiles.Text = $"Найдено категорий с файлами: {found.Count} (папка {BristolDir()})" +
                          (fresh.Count > 0 ? $". Новых, которых нет в списке программы: {fresh.Count}" : "");
     }
@@ -237,7 +253,7 @@ partial class MainForm
     void SetParserBusy(bool busy)
     {
         btnPStart.Enabled = !busy; btnPStop.Enabled = busy;
-        cbPNet.Enabled = clbPCats.Enabled = btnPAll.Enabled = btnPNone.Enabled = btnPRefresh.Enabled = !busy;
+        cbPNet.Enabled = chipsP.Enabled = btnPAll.Enabled = btnPNone.Enabled = btnPRefresh.Enabled = !busy;
     }
 
     void LoadParserSettings()
@@ -260,7 +276,7 @@ partial class MainForm
     async Task RunParser()
     {
         bool br = ParserIsBristol;
-        var ids = clbPCats.CheckedItems.Cast<CatItem>().Select(i => i.Id).ToList();
+        var ids = chipsP.Items.Where(i => i.Checked).Select(i => i.Id).ToList();
         if (ids.Count == 0) { MessageBox.Show(br ? "Нет файлов выбранных категорий — соберите их кнопкой в браузере." : "Отметьте категории."); return; }
         var opts = new ParseOptions(br ? "bristol" : "kb", ids, chkPShow.Checked);
         string dir = OutDir();
@@ -312,7 +328,7 @@ partial class MainForm
         catch (Exception ex) { PLog("Не удалось остановить на сервере: " + ex.Message); }
     }
 
-    // Задание на сервер: параметры (и файлы Бристоля) в zip → сервер собирает → Excel возвращается сюда.
+    // Задание на сервер: параметры (и файлы Бристоля) в zip → сервер собирает → результат возвращается сюда.
     async Task<(byte[] Xlsx, string Summary)> RunParserRemote(ParseOptions opts, bool br)
     {
         var (ok, text) = await Client.Test(tbServer.Text, tbKey.Text);

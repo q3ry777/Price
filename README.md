@@ -348,6 +348,7 @@ New-NetFirewallRule -DisplayName "PriceTagOcr" -Direction Inbound -Protocol TCP 
 | `Server.cs` | сервер и клиент (HTTP на порту 5080) |
 | `PriceCheck.cs` | проверка цен по ссылкам (вторая вкладка) |
 | `Theme.cs` | оформление: светлая тема, зелёный акцент, карточки, прогресс, вкладки |
+| `Controls.cs` | свои элементы: переключатель-сегмент, чипы-категории, плитки статистики |
 | `ParserTab.cs` | вкладка «Парсер сетей»: окно, локальный запуск и клиент |
 | `CompetitorParsers.cs` | парсеры Красное&Белое (Playwright) и Бристоль (файлы), запись Excel |
 | `ServerParse.cs` | серверная часть парсера: задание `parse`, отмена |
