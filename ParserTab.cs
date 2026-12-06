@@ -13,6 +13,7 @@ partial class MainForm
     readonly Button btnPNone = new() { Text = "Снять все" };
     readonly Button btnPRefresh = new() { Text = "Обновить категории" };
     readonly CheckBox chkPShow = new() { Text = "Показывать окно браузера (если сайт не открывается без него)", AutoSize = true };
+    readonly CheckBox chkPAuto = new() { Text = "Собирать автоматически (экспериментально, без кнопки в браузере)", AutoSize = true };
     readonly TextBox tbPDir = new() { PlaceholderText = "Папка с файлами bristol_*.json (по умолчанию «Загрузки»)" };
     readonly Button btnPDir = new() { Text = "Выбрать…" };
     readonly Button btnPScan = new() { Text = "Обновить список" };
@@ -81,16 +82,18 @@ partial class MainForm
         what.Controls.Add(Row(btnPAll, btnPNone, btnPRefresh), 0, 3);
 
         var br = Grid(1);
-        br.Controls.Add(Row(tbPDir, btnPDir), 0, 0);
-        br.Controls.Add(Row(btnPBookmark, btnPScan), 0, 1);
-        br.Controls.Add(lblPFiles, 0, 2);
+        chkPAuto.MaximumSize = new Size(S(440), 0); chkPAuto.Margin = new Padding(S(3), S(3), S(3), S(8));
+        br.Controls.Add(chkPAuto, 0, 0);
+        br.Controls.Add(Row(tbPDir, btnPDir), 0, 1);
+        br.Controls.Add(Row(btnPBookmark, btnPScan), 0, 2);
+        br.Controls.Add(lblPFiles, 0, 3);
         br.Controls.Add(new Label
         {
             AutoSize = true, MaximumSize = new Size(S(440), 0), ForeColor = Color.DimGray, Margin = new Padding(S(3)),
             Text = "Сайт Бристоля блокирует автосбор. Один раз добавьте «Кнопку для браузера» на панель закладок (Firefox), " +
                    "затем на bristol.ru выберите Петропавловск-Камчатский, откройте категорию и нажмите закладку — " +
                    "файл bristol_*.json сохранится в «Загрузки». Повторите для нужных категорий и нажмите «Старт».",
-        }, 0, 3);
+        }, 0, 4);
         gbBristol = Box("Бристоль — файлы, сохранённые кнопкой", br);
 
         var run = Grid(1);
@@ -116,6 +119,7 @@ partial class MainForm
     void InitParserTab()
     {
         cbPNet.SelectedIndexChanged += (_, _) => FillParserCats();
+        chkPAuto.CheckedChanged += (_, _) => FillParserCats();
         btnPAll.Click += (_, _) => chipsP.SetAll(true);
         btnPNone.Click += (_, _) => chipsP.SetAll(false);
         btnPDir.Click += (_, _) =>
@@ -203,7 +207,8 @@ partial class MainForm
     {
         bool br = ParserIsBristol;
         if (gbBristol != null) gbBristol.Visible = br;
-        chkPShow.Visible = !br;
+        chkPShow.Visible = !br || chkPAuto.Checked;
+        foreach (Control c in new Control[] { tbPDir, btnPDir, btnPScan, btnPBookmark }) c.Enabled = !chkPAuto.Checked;
         btnPRefresh.Visible = !br;
         chipsP.Items.Clear();
         foreach (var c in br ? BristolParser.Categories : KbParser.Categories) chipsP.Items.Add(new ChipItem(c.Id, c.Title));
@@ -218,8 +223,16 @@ partial class MainForm
     void ScanBristol()
     {
         if (!ParserIsBristol) return;
-        var found = BristolParser.LoadFiles(BristolDir());
+        bool auto = chkPAuto.Checked;
         chipsP.Items.RemoveAll(i => i.IsNew);
+        if (auto)
+        {
+            foreach (var it in chipsP.Items) { it.Suffix = ""; it.Checked = true; }
+            chipsP.Rebuild();
+            lblPFiles.Text = "Автосбор: откроется браузер. При первом запуске включите «Показывать окно браузера» и выберите в нём город Петропавловск-Камчатский (запомнится). Если сайт не пускает — снимите галку и используйте кнопку.";
+            return;
+        }
+        var found = BristolParser.LoadFiles(BristolDir());
         foreach (var it in chipsP.Items)
         {
             bool has = found.TryGetValue(it.Id, out var ff);
@@ -253,7 +266,7 @@ partial class MainForm
     void SetParserBusy(bool busy)
     {
         btnPStart.Enabled = !busy; btnPStop.Enabled = busy;
-        cbPNet.Enabled = chipsP.Enabled = btnPAll.Enabled = btnPNone.Enabled = btnPRefresh.Enabled = !busy;
+        cbPNet.Enabled = chkPAuto.Enabled = chipsP.Enabled = btnPAll.Enabled = btnPNone.Enabled = btnPRefresh.Enabled = !busy;
     }
 
     void LoadParserSettings()
@@ -262,6 +275,7 @@ partial class MainForm
         tbPDir.Text = saved.GetValueOrDefault("pDir", "");
         tbPOut.Text = saved.GetValueOrDefault("pOut", "");
         chkPShow.Checked = saved.GetValueOrDefault("pShow", "0") == "1";
+        chkPAuto.Checked = saved.GetValueOrDefault("pAuto", "0") == "1";
         FillParserCats();
     }
 
@@ -271,14 +285,15 @@ partial class MainForm
         saved["pDir"] = tbPDir.Text.Trim();
         saved["pOut"] = tbPOut.Text.Trim();
         saved["pShow"] = chkPShow.Checked ? "1" : "0";
+        saved["pAuto"] = chkPAuto.Checked ? "1" : "0";
     }
 
     async Task RunParser()
     {
-        bool br = ParserIsBristol;
+        bool br = ParserIsBristol, auto = br && chkPAuto.Checked;
         var ids = chipsP.Items.Where(i => i.Checked).Select(i => i.Id).ToList();
-        if (ids.Count == 0) { MessageBox.Show(br ? "Нет файлов выбранных категорий — соберите их кнопкой в браузере." : "Отметьте категории."); return; }
-        var opts = new ParseOptions(br ? "bristol" : "kb", ids, chkPShow.Checked);
+        if (ids.Count == 0) { MessageBox.Show(br && !auto ? "Нет файлов выбранных категорий — соберите их кнопкой в браузере." : "Отметьте категории."); return; }
+        var opts = new ParseOptions(auto ? "bristol-auto" : br ? "bristol" : "kb", ids, chkPShow.Checked);
         string dir = OutDir();
         try { Directory.CreateDirectory(dir); }
         catch (Exception ex) { MessageBox.Show("Не удалось создать папку результата: " + ex.Message); return; }
@@ -293,8 +308,8 @@ partial class MainForm
         try
         {
             var (xlsx, summary) = remote
-                ? await RunParserRemote(opts, br)
-                : await Task.Run(() => ParserRunner.Run(opts, br ? BristolDir() : null, PLog, PProgress, pCts.Token));
+                ? await RunParserRemote(opts, br && !auto)
+                : await Task.Run(() => ParserRunner.Run(opts, br && !auto ? BristolDir() : null, PLog, PProgress, pCts.Token));
             await File.WriteAllBytesAsync(path, xlsx);
             lblP.Text = $"{summary}\nСохранено: {path}";
             PLog("Готово: " + path);

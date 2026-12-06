@@ -9,7 +9,7 @@ using Microsoft.Playwright;
 // Работает и на этом ПК, и на сервере (клиент отправляет параметры и файлы Бристоля, получает Excel).
 
 record ParseCat(string Id, string Title);
-record ParseOptions(string Network, List<string>? Categories, bool Show);   // Network: "kb" | "bristol"
+record ParseOptions(string Network, List<string>? Categories, bool Show);   // Network: "kb" | "kb-cats" | "bristol" (из файлов) | "bristol-auto"
 
 sealed class ParseException : Exception
 {
@@ -489,18 +489,153 @@ static class BristolParser
                     if (!row.Categories.Contains(title)) row.Categories.Add(title);
                     continue;
                 }
-                var pr = p.TryGetProperty("prices", out var pp) ? pp : default;
-                products[pid] = new ParsedRow
-                {
-                    Id = pid, Name = PJson.Str(p, "name"), Country = PJson.Str(p, "country"), Categories = { title },
-                    Type = PJson.Str(pr, "type"),
-                    Regular = PJson.NumOf(pr, "regular_price"), Promo = PJson.NumOf(pr, "promo_price"),
-                    PriceTo = PJson.NumOf(pr, "price_to"), Dco = PJson.NumOf(pr, "dco_price"),
-                    Remnants = PJson.IntOf(p, "remnants"), Shops = PJson.IntOf(p, "shops"),
-                    Stickers = PJson.Str(p, "stickers"), Url = $"{Base}/product/{pid}",
-                };
+                products[pid] = MakeRow(p, title);
             }
         }
+        return products.Values.ToList();
+    }
+
+    internal static ParsedRow MakeRow(JsonElement p, string title)
+    {
+        string pid = PJson.Str(p, "id");
+        var pr = p.TryGetProperty("prices", out var pp) ? pp : default;
+        return new ParsedRow
+        {
+            Id = pid, Name = PJson.Str(p, "name"), Country = PJson.Str(p, "country"), Categories = { title },
+            Type = PJson.Str(pr, "type"),
+            Regular = PJson.NumOf(pr, "regular_price"), Promo = PJson.NumOf(pr, "promo_price"),
+            PriceTo = PJson.NumOf(pr, "price_to"), Dco = PJson.NumOf(pr, "dco_price"),
+            Remnants = PJson.IntOf(p, "remnants"), Shops = PJson.IntOf(p, "shops"),
+            Stickers = PJson.Str(p, "stickers"), Url = $"{Base}/product/{pid}",
+        };
+    }
+
+    // ---- автоматический сбор (экспериментально): настоящий браузер, как для Красного&Белого ----
+    const int MaxSteps = 400, StallSteps = 4;          // подгрузок на категорию / подряд без новых = конец
+
+    const string JsState = """
+        () => {
+          const s = window.$nuxt && window.$nuxt.$store && window.$nuxt.$store.state;
+          if (!s) return null;
+          const a = (s.anonymous && s.anonymous.anonymous) || {};
+          const prods = ((s.products && s.products.products) || []).map(p => ({
+            id: p.id, name: p.name, country: p.country_of_origin || '',
+            prices: p.prices || {}, remnants: p.remnants_amount, shops: p.shops_count,
+            stickers: (p.stickers || []).map(x => x.type).join(','),
+          }));
+          return { city: a.community ? a.community.name : null, shop: a.selectedShop ? a.selectedShop.name : null, products: prods };
+        }
+        """;
+
+    const string JsLoadMore = """
+        () => {
+          const btn = [...document.querySelectorAll('button, a')].find(
+            b => /показать ещ|загрузить ещ/i.test(b.textContent || '') && b.offsetParent !== null);
+          if (btn) { btn.click(); }
+          window.scrollTo(0, document.body.scrollHeight);
+          return !!btn;
+        }
+        """;
+
+    static async Task<bool> OpenCategory(IPage page, string cid, Action<string> log)
+    {
+        for (int n = 0; n < 3; n++)
+        {
+            try
+            {
+                await page.GotoAsync($"{Base}/category/{cid}", new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 60000 });
+                await page.WaitForFunctionAsync("() => window.$nuxt && window.$nuxt.$store", null, new PageWaitForFunctionOptions { Timeout = 40000 });
+                return true;
+            }
+            catch (PlaywrightException)
+            {
+                log($"   ! таймаут/ошибка ({n + 1}/3): /category/{cid}");
+                await Task.Delay(3000);
+            }
+        }
+        await BrowserHost.SaveDebug(page, "bristol", log);
+        return false;
+    }
+
+    static string? CityOf(JsonElement? st) =>
+        st is { ValueKind: JsonValueKind.Object } s && s.TryGetProperty("city", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+
+    static async Task EnsureCity(IPage page, string mode, Action<string> log, CancellationToken ct)
+    {
+        var city = CityOf(await page.EvaluateAsync<JsonElement?>(JsState));
+        if (city != null && city.Contains(CityName)) { log($"   город: {city}"); return; }
+        if (mode != "show")
+            throw new ParseException($"На сайте выбран город «{city}». Запустите с «Показывать окно браузера» и выберите {CityName} в окне сайта (один раз — запомнится).");
+        log($"Выберите в окне браузера город {CityName} (и магазин). Жду до 5 минут…");
+        var end = DateTime.UtcNow.AddMinutes(5);
+        while (DateTime.UtcNow < end && !ct.IsCancellationRequested)
+        {
+            await Task.Delay(2000);
+            try { city = CityOf(await page.EvaluateAsync<JsonElement?>(JsState)); } catch (PlaywrightException) { continue; }
+            if (city != null && city.Contains(CityName)) { log($"   город выбран: {city}"); return; }
+        }
+        throw new ParseException("Город не выбран за 5 минут.");
+    }
+
+    public static async Task<List<ParsedRow>> Scrape(bool show, List<string>? wanted, Action<string> log,
+                                                      Action<int, int> progress, CancellationToken ct)
+    {
+        var known = Categories.ToDictionary(c => c.Id, c => c.Title);
+        var cats = wanted == null ? Categories.ToList() : wanted.Select(id => new ParseCat(id, known.GetValueOrDefault(id, id))).ToList();
+        if (cats.Count == 0) throw new ParseException("Не выбраны категории.");
+        var products = new Dictionary<string, ParsedRow>();
+        using var pw = await Playwright.CreateAsync();
+        IBrowserContext? ctx = null;
+        IPage? page = null;
+        string mode = "";
+        foreach (var m in show ? new[] { "show" } : new[] { "headless", "hidden" })
+        {
+            (ctx, page) = await BrowserHost.Launch(pw, "br_profile", m, log);
+            mode = m;
+            log($"Открываю сайт (режим: {m})…");
+            if (await OpenCategory(page, cats[0].Id, log)) break;
+            await ctx.CloseAsync();
+            ctx = null;
+            if (m == "headless") log("Без окна сайт не открылся — пробую со скрытым окном.");
+        }
+        if (ctx == null || page == null)
+            throw new ParseException("Сайт не открылся (возможна блокировка). Включите «Показывать окно браузера»; если и так не пускает — используйте кнопку для браузера. Отладочные файлы — в " + BrowserHost.DataDir);
+        try
+        {
+            await EnsureCity(page, mode, log, ct);
+            for (int ci = 0; ci < cats.Count && !ct.IsCancellationRequested; ci++)
+            {
+                var (cid, title) = cats[ci];
+                log($"[{ci + 1}/{cats.Count}] {title}");
+                progress(ci, cats.Count);
+                if (ci > 0 && !await OpenCategory(page, cid, log)) continue;
+                var seen = new HashSet<string>();
+                int stall = 0;
+                for (int step = 1; step <= MaxSteps && !ct.IsCancellationRequested; step++)
+                {
+                    await Task.Delay(1200);
+                    var st = await page.EvaluateAsync<JsonElement?>(JsState);
+                    int added = 0;
+                    if (st is { ValueKind: JsonValueKind.Object } s && s.TryGetProperty("products", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                        foreach (var p in arr.EnumerateArray())
+                        {
+                            string pid = PJson.Str(p, "id");
+                            if (!seen.Add(pid)) continue;
+                            added++;
+                            if (products.TryGetValue(pid, out var row)) { if (!row.Categories.Contains(title)) row.Categories.Add(title); }
+                            else products[pid] = MakeRow(p.Clone(), title);
+                        }
+                    if (step == 1 && seen.Count == 0) { log("   нет товаров"); break; }
+                    stall = added > 0 ? 0 : stall + 1;
+                    if (added > 0) log($"   +{added} (в категории {seen.Count}, всего {products.Count})");
+                    if (stall >= StallSteps) break;
+                    await page.EvaluateAsync<bool>(JsLoadMore);
+                    try { await Task.Delay(Random.Shared.Next(1000, 2000), ct); } catch (OperationCanceledException) { }
+                }
+            }
+            progress(cats.Count, cats.Count);
+        }
+        finally { await ctx.CloseAsync(); }
         return products.Values.ToList();
     }
 
@@ -581,6 +716,12 @@ static class ParserRunner
         {
             var cats = await KbParser.FetchCategories(o.Show, log);
             return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(cats), $"Групп на сайте: {cats.Count}");
+        }
+        if (o.Network == "bristol-auto")
+        {
+            var br = await BristolParser.Scrape(o.Show, o.Categories, log, progress, ct);
+            string bnote = ct.IsCancellationRequested ? " (остановлено — сохранено собранное)" : "";
+            return (BristolParser.Excel(br), $"Бристоль (авто): {br.Count} товаров за {sw.Elapsed.TotalMinutes:0.0} мин{bnote}.");
         }
         var kb = await KbParser.Scrape(o.Show, o.Categories, log, progress, ct);
         string note = ct.IsCancellationRequested ? " (остановлено — сохранено собранное)" : "";
