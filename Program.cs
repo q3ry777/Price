@@ -96,7 +96,7 @@ partial class MainForm : Form
     readonly TextBox tbToken = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true,
         PlaceholderText = "Токен GitHub (нужен, только если репозиторий приватный)" };
     readonly Button btnUpd = new() { Text = "Обновления", Dock = DockStyle.Fill };
-    readonly ProgressBar pb = new() { Dock = DockStyle.Fill };
+    readonly ThemedProgress pb = new() { Dock = DockStyle.Fill };
     // вкладка «Проверка цен по ссылкам»
     readonly TabControl tabs = new();
     readonly TextBox tbChkIn = new() { PlaceholderText = "Файл с ценами и ссылками на фото (.xlsx)" };
@@ -104,7 +104,7 @@ partial class MainForm : Form
     readonly Button btnChkIn = new() { Text = "Выбрать…" };
     readonly Button btnChkOut = new() { Text = "Выбрать…" };
     readonly Button btnCheck = new() { Text = "Проверить цены" };
-    readonly ProgressBar pbChk = new();
+    readonly ThemedProgress pbChk = new();
     readonly Label lblChk = new() { Text = "Готов" };
     readonly Label lbl = new() { Dock = DockStyle.Fill, Text = "Готов", TextAlign = ContentAlignment.MiddleLeft };
     Dictionary<string, string> saved = new();
@@ -326,7 +326,7 @@ partial class MainForm : Form
         TableLayoutPanel Grid(int cols) => new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = cols, Margin = Padding.Empty };
         GroupBox Box(string title, Control inner)
         {
-            var g = new GroupBox { Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
+            var g = new CardBox { Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
                                    Padding = new Padding(S(8), S(4), S(8), S(6)), Margin = new Padding(0, 0, 0, S(6)) };
             inner.Location = new Point(S(8), S(20));
             g.Controls.Add(inner);
@@ -430,6 +430,8 @@ partial class MainForm : Form
             int dw = tabs.Width - tabs.DisplayRectangle.Width, dh = tabs.Height - tabs.DisplayRectangle.Height;
             tabs.Size = new Size(Math.Max(a.Width, b.Width) + S(14) + dw, Math.Max(a.Height, Math.Max(b.Height, c.Height)) + S(14) + dh);
         };
+        btnStart.Tag = btnCheck.Tag = btnPStart.Tag = "primary";
+        Theme.Apply(this);
         ResumeLayout(true);
     }
 

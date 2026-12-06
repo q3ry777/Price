@@ -26,7 +26,7 @@ partial class MainForm
     readonly Button btnPOut = new() { Text = "Выбрать…" };
     readonly Button btnPStart = new() { Text = "Старт" };
     readonly Button btnPStop = new() { Text = "Стоп", Enabled = false };
-    readonly ProgressBar pbP = new();
+    readonly ThemedProgress pbP = new();
     readonly Label lblP = new() { Text = "Готов" };
     readonly TextBox tbPLog = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
     GroupBox? gbBristol;
@@ -45,7 +45,7 @@ partial class MainForm
         }
         GroupBox Box(string title, Control inner)
         {
-            var g = new GroupBox { Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
+            var g = new CardBox { Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
                                    Padding = new Padding(S(8), S(4), S(8), S(6)), Margin = new Padding(0, 0, 0, S(6)) };
             inner.Location = new Point(S(8), S(20));
             g.Controls.Add(inner);
