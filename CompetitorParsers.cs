@@ -205,7 +205,8 @@ static class BrowserHost
 // ---------- Красное&Белое ----------
 static class KbParser
 {
-    const string Base = "https://krasnoeibeloe.ru", CityId = "3462";
+    internal const string Base = "https://krasnoeibeloe.ru";
+    const string CityId = "3462";
     public const string CityName = "Петропавловск-Камчатский";
     const int MaxPages = 200;                                   // предохранитель на категорию
     const string ItemSel = ".catalog_product_item", EmptySel = ".catalog_container .info--warning";
@@ -240,7 +241,7 @@ static class KbParser
         }
         """;
 
-    const string JsItems = """
+    internal const string JsItems = """
         () => [...document.querySelectorAll('.catalog_product_item[id^="bx_"]')].map(e => {
           const a = e.querySelector('.product_item_name a');
           return {
@@ -265,7 +266,7 @@ static class KbParser
           .map(a => +new URL(a.href).searchParams.get('PAGEN_1') || 1))
         """;
 
-    static async Task<bool> OpenPage(IPage page, string url, Action<string> log, int tries = 3,
+    internal static async Task<bool> OpenPage(IPage page, string url, Action<string> log, int tries = 3,
                                      string selector = ItemSel + ", " + EmptySel, int wait = 30)
     {
         for (int n = 0; n < tries; n++)
@@ -323,7 +324,7 @@ static class KbParser
         return (country, volume, abv);
     }
 
-    static async Task<(IBrowserContext Ctx, IPage Page)> OpenCatalog(IPlaywright pw, bool show, Action<string> log)
+    internal static async Task<(IBrowserContext Ctx, IPage Page)> OpenCatalog(IPlaywright pw, bool show, Action<string> log)
     {
         IBrowserContext? ctx = null;
         IPage? page = null;
@@ -555,7 +556,7 @@ sealed record BristolFile(string Id, string Title, int Count, string SavedAt, st
 
 static class BristolParser
 {
-    const string Base = "https://bristol.ru";
+    internal const string Base = "https://bristol.ru";
     public const string CityName = "Петропавловск-Камчатский";
 
     public static readonly ParseCat[] Categories =
@@ -706,7 +707,7 @@ static class BristolParser
     static string? CityOf(JsonElement? st) =>
         st is { ValueKind: JsonValueKind.Object } s && s.TryGetProperty("city", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
 
-    static async Task EnsureCity(IPage page, string mode, Action<string> log, CancellationToken ct)
+    internal static async Task EnsureCity(IPage page, string mode, Action<string> log, CancellationToken ct)
     {
         var city = CityOf(await page.EvaluateAsync<JsonElement?>(JsState));
         if (city != null && city.Contains(CityName)) { log($"   город: {city}"); return; }
@@ -723,7 +724,7 @@ static class BristolParser
         throw new ParseException("Город не выбран за 5 минут.");
     }
 
-    static async Task<(IPage Page, Func<Task> Close, string Mode)> OpenSite(IPlaywright pw, bool show, string firstCat, Action<string> log)
+    internal static async Task<(IPage Page, Func<Task> Close, string Mode)> OpenSite(IPlaywright pw, bool show, string firstCat, Action<string> log)
     {
         IBrowserContext? ctx = null;
         IPage? page = null;
@@ -924,6 +925,8 @@ static class ParserRunner
             var cats = await KbParser.FetchCategories(o.Show, log);
             return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(cats), $"Групп на сайте: {cats.Count}");
         }
+        if (o.Network == "diag-kb") return await Diag.Kb(o.Show, log);
+        if (o.Network == "diag-bristol") return await Diag.Bristol(o.Show, log, ct);
         if (o.Network == "bristol-cats")
         {
             var cats = await BristolParser.FetchCategories(o.Show, log);

@@ -26,6 +26,7 @@ partial class MainForm
     readonly TextBox tbPOut = new() { PlaceholderText = "Папка для готового Excel (по умолчанию — рабочий стол)" };
     readonly Button btnPOut = new() { Text = "Выбрать…" };
     readonly Button btnPStart = new() { Text = "Старт" };
+    readonly Button btnPDiag = new() { Text = "Диагностика" };
     readonly Button btnPStop = new() { Text = "Стоп", Enabled = false };
     readonly ThemedProgress pbP = new();
     readonly Label lblP = new() { Text = "Готов" };
@@ -69,6 +70,7 @@ partial class MainForm
         btnPBookmark.Tag = "outline";
         btnPStart.Height = S(40); btnPStart.Width = S(150); btnPStart.Margin = new Padding(S(3), S(2), S(3), S(6));
         btnPStop.Height = S(40); btnPStop.Width = S(100); btnPStop.Margin = new Padding(S(3), S(2), S(3), S(6));
+        btnPDiag.AutoSize = true; btnPDiag.MinimumSize = new Size(S(120), S(40)); btnPDiag.Margin = new Padding(S(3), S(2), S(3), S(6));
 
         chipHost.Size = new Size(S(500), S(210)); chipHost.Margin = new Padding(S(3));
         chipsP.Location = Point.Empty; chipsP.Width = S(500) - SystemInformation.VerticalScrollBarWidth;
@@ -109,7 +111,7 @@ partial class MainForm
         gbBristol = Box("Бристоль — файлы, сохранённые кнопкой", br);
 
         var run = Grid(1);
-        run.Controls.Add(Row(btnPStart, btnPStop), 0, 0);
+        run.Controls.Add(Row(btnPStart, btnPStop, btnPDiag), 0, 0);
         run.Controls.Add(pbP, 0, 1);
         run.Controls.Add(lblP, 0, 2);
         run.Controls.Add(logHost, 0, 3);
@@ -160,6 +162,7 @@ partial class MainForm
         btnPRefresh.Click += async (_, _) => await RefreshKbCats();
         btnPStart.Click += async (_, _) => await RunParser();
         btnPStop.Click += async (_, _) => await StopParser();
+        btnPDiag.Click += async (_, _) => await RunDiag();
         FillParserCats();
     }
 
@@ -208,6 +211,41 @@ partial class MainForm
         catch (Exception ex)
         {
             LogError("парсер сетей: категории", ex);
+            lblP.Text = "Ошибка: " + ex.GetBaseException().Message;
+            MessageBox.Show(ex.GetBaseException().Message, "Парсер сетей");
+        }
+        finally
+        {
+            if (!remote) ParserRunner.Gate.Release();
+            SetParserBusy(false);
+        }
+    }
+
+    // Диагностика: сохраняет все поля одного товара выбранной сети (есть ли штрихкод и др.) в JSON-файл.
+    async Task RunDiag()
+    {
+        bool br = ParserIsBristol;
+        bool remote = cbRole.SelectedIndex == 2;
+        if (!remote && !ParserRunner.Gate.Wait(0)) { MessageBox.Show("Сбор уже идёт. Дождитесь окончания."); return; }
+        SetParserBusy(true);
+        btnPStop.Enabled = false;
+        tbPLog.Clear(); lblP.Text = "Диагностика: читаю поля товара…";
+        try
+        {
+            var opts = new ParseOptions(br ? "diag-bristol" : "diag-kb", null, chkPShow.Checked);
+            var (bytes, summary) = remote
+                ? await RunParserRemote(opts, false)
+                : await Task.Run(() => ParserRunner.Run(opts, null, PLog, (_, _) => { }, CancellationToken.None));
+            string dir = OutDir();
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, $"diag_{(br ? "Bristol" : "KB")}_{DateTime.Now:yyyy-MM-dd_HH-mm}.json");
+            await File.WriteAllBytesAsync(path, bytes);
+            lblP.Text = $"{summary}\nСохранено: {path}\nПришлите этот файл.";
+        }
+        catch (ParseException ex) { lblP.Text = "Ошибка: " + ex.Message; MessageBox.Show(ex.Message, "Парсер сетей"); }
+        catch (Exception ex)
+        {
+            LogError("парсер сетей: диагностика", ex);
             lblP.Text = "Ошибка: " + ex.GetBaseException().Message;
             MessageBox.Show(ex.GetBaseException().Message, "Парсер сетей");
         }
@@ -287,7 +325,7 @@ partial class MainForm
 
     void SetParserBusy(bool busy)
     {
-        btnPStart.Enabled = !busy; btnPStop.Enabled = busy;
+        btnPStart.Enabled = btnPDiag.Enabled = !busy; btnPStop.Enabled = busy;
         cbPNet.Enabled = chkPAuto.Enabled = cbPThreads.Enabled = chipsP.Enabled = btnPAll.Enabled = btnPNone.Enabled = btnPRefresh.Enabled = !busy;
     }
 
