@@ -9,6 +9,8 @@ partial class MainForm
     readonly SegControl cbPNet = new();
     readonly ChipList chipsP = new();
     readonly Panel chipHost = new() { AutoScroll = true, BackColor = Color.White };
+    readonly ComboBox cbPThreads = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    FlowLayoutPanel? rowPThreads;
     readonly Button btnPAll = new() { Text = "Выбрать все" };
     readonly Button btnPNone = new() { Text = "Снять все" };
     readonly Button btnPRefresh = new() { Text = "Обновить категории" };
@@ -55,6 +57,10 @@ partial class MainForm
 
         cbPNet.Items.AddRange(new object[] { "Красное&Белое", "Бристоль" });
         cbPNet.SelectedIndex = 0;
+        cbPThreads.Items.AddRange(new object[] { "1", "2", "3", "4" });
+        cbPThreads.SelectedIndex = 1;
+        Fix(cbPThreads, 60);
+        rowPThreads = Row(L("Потоки:"), cbPThreads, new Label { Text = "2 — безопасно; больше — быстрее, но сайт может блокировать", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(S(3), S(6), S(3), S(3)) });
         cbPNet.Width = S(500); cbPNet.Margin = new Padding(S(3));
         Fix(tbPDir, 330); Fix(tbPOut, 340);
         foreach (var b in new[] { btnPAll, btnPNone, btnPRefresh, btnPDir, btnPScan, btnPBookmark, btnPOut }) Btn(b);
@@ -78,8 +84,9 @@ partial class MainForm
         var what = Grid(1);
         what.Controls.Add(cbPNet, 0, 0);
         what.Controls.Add(chkPShow, 0, 1);
-        what.Controls.Add(chipHost, 0, 2);
-        what.Controls.Add(Row(btnPAll, btnPNone, btnPRefresh), 0, 3);
+        what.Controls.Add(rowPThreads, 0, 2);
+        what.Controls.Add(chipHost, 0, 3);
+        what.Controls.Add(Row(btnPAll, btnPNone, btnPRefresh), 0, 4);
 
         var br = Grid(1);
         chkPAuto.MaximumSize = new Size(S(440), 0); chkPAuto.Margin = new Padding(S(3), S(3), S(3), S(8));
@@ -210,6 +217,7 @@ partial class MainForm
         chkPShow.Visible = !br || chkPAuto.Checked;
         foreach (Control c in new Control[] { tbPDir, btnPDir, btnPScan, btnPBookmark }) c.Enabled = !chkPAuto.Checked;
         btnPRefresh.Visible = !br;
+        if (rowPThreads != null) rowPThreads.Visible = !br;
         chipsP.Items.Clear();
         foreach (var c in br ? BristolParser.Categories : KbParser.Categories) chipsP.Items.Add(new ChipItem(c.Id, c.Title));
         if (!br)
@@ -229,7 +237,7 @@ partial class MainForm
         {
             foreach (var it in chipsP.Items) { it.Suffix = ""; it.Checked = true; }
             chipsP.Rebuild();
-            lblPFiles.Text = "Автосбор: откроется браузер. При первом запуске включите «Показывать окно браузера» и выберите в нём город Петропавловск-Камчатский (запомнится). Если сайт не пускает — снимите галку и используйте кнопку.";
+            lblPFiles.Text = "Автосбор: запускается ваш обычный Chrome (Edge) под управлением программы. При первом запуске включите «Показывать окно браузера» и выберите в нём город Петропавловск-Камчатский (запомнится). Если сайт не пускает — снимите галку и используйте кнопку.";
             return;
         }
         var found = BristolParser.LoadFiles(BristolDir());
@@ -266,7 +274,7 @@ partial class MainForm
     void SetParserBusy(bool busy)
     {
         btnPStart.Enabled = !busy; btnPStop.Enabled = busy;
-        cbPNet.Enabled = chkPAuto.Enabled = chipsP.Enabled = btnPAll.Enabled = btnPNone.Enabled = btnPRefresh.Enabled = !busy;
+        cbPNet.Enabled = chkPAuto.Enabled = cbPThreads.Enabled = chipsP.Enabled = btnPAll.Enabled = btnPNone.Enabled = btnPRefresh.Enabled = !busy;
     }
 
     void LoadParserSettings()
@@ -276,6 +284,7 @@ partial class MainForm
         tbPOut.Text = saved.GetValueOrDefault("pOut", "");
         chkPShow.Checked = saved.GetValueOrDefault("pShow", "0") == "1";
         chkPAuto.Checked = saved.GetValueOrDefault("pAuto", "0") == "1";
+        cbPThreads.SelectedIndex = int.TryParse(saved.GetValueOrDefault("pThreads", "2"), out var th) && th is >= 1 and <= 4 ? th - 1 : 1;
         FillParserCats();
     }
 
@@ -286,6 +295,7 @@ partial class MainForm
         saved["pOut"] = tbPOut.Text.Trim();
         saved["pShow"] = chkPShow.Checked ? "1" : "0";
         saved["pAuto"] = chkPAuto.Checked ? "1" : "0";
+        saved["pThreads"] = (cbPThreads.SelectedIndex + 1).ToString();
     }
 
     async Task RunParser()
@@ -293,7 +303,7 @@ partial class MainForm
         bool br = ParserIsBristol, auto = br && chkPAuto.Checked;
         var ids = chipsP.Items.Where(i => i.Checked).Select(i => i.Id).ToList();
         if (ids.Count == 0) { MessageBox.Show(br && !auto ? "Нет файлов выбранных категорий — соберите их кнопкой в браузере." : "Отметьте категории."); return; }
-        var opts = new ParseOptions(auto ? "bristol-auto" : br ? "bristol" : "kb", ids, chkPShow.Checked);
+        var opts = new ParseOptions(auto ? "bristol-auto" : br ? "bristol" : "kb", ids, chkPShow.Checked, cbPThreads.SelectedIndex + 1);
         string dir = OutDir();
         try { Directory.CreateDirectory(dir); }
         catch (Exception ex) { MessageBox.Show("Не удалось создать папку результата: " + ex.Message); return; }

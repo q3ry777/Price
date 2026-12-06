@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -9,7 +10,7 @@ using Microsoft.Playwright;
 // Работает и на этом ПК, и на сервере (клиент отправляет параметры и файлы Бристоля, получает Excel).
 
 record ParseCat(string Id, string Title);
-record ParseOptions(string Network, List<string>? Categories, bool Show);   // Network: "kb" | "kb-cats" | "bristol" (из файлов) | "bristol-auto"
+record ParseOptions(string Network, List<string>? Categories, bool Show, int Threads = 1);   // Network: "kb" | "kb-cats" | "bristol" (из файлов) | "bristol-auto"
 
 sealed class ParseException : Exception
 {
@@ -68,10 +69,14 @@ static class BrowserHost
 
     // mode: "headless" — без окна; "hidden" — окно за пределами экрана; "show" — обычное окно.
     // Сначала установленный Chrome, иначе Chromium от Playwright (при первом запуске скачивается один раз).
-    public static async Task<(IBrowserContext Ctx, IPage Page)> Launch(IPlaywright pw, string profile, string mode, Action<string> log)
+    public static async Task<(IBrowserContext Ctx, IPage Page)> Launch(IPlaywright pw, string profile, string mode, Action<string> log, bool stealth = false)
     {
         string dir = Path.Combine(DataDir, profile);
         Directory.CreateDirectory(dir);
+
+        var args = new List<string>();
+        if (mode == "hidden") args.Add("--window-position=-32000,-32000");
+        if (stealth) args.Add("--disable-blink-features=AutomationControlled");
 
         Task<IBrowserContext> Open(string? channel) => pw.Chromium.LaunchPersistentContextAsync(dir, new BrowserTypeLaunchPersistentContextOptions
         {
@@ -79,7 +84,8 @@ static class BrowserHost
             Headless = mode == "headless",
             Locale = "ru-RU",
             ViewportSize = new ViewportSize { Width = 1366, Height = 900 },
-            Args = mode == "hidden" ? new[] { "--window-position=-32000,-32000" } : null,
+            Args = args,
+            IgnoreDefaultArgs = stealth ? new[] { "--enable-automation" } : null,
         });
 
         IBrowserContext ctx;
@@ -95,8 +101,71 @@ static class BrowserHost
                 ctx = await Open(null);
             }
         }
+        if (stealth) await ctx.AddInitScriptAsync("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });");
         var page = ctx.Pages.Count > 0 ? ctx.Pages[0] : await ctx.NewPageAsync();
         return (ctx, page);
+    }
+
+    static string? FindChrome()
+    {
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var la = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        foreach (var p in new[]
+        {
+            Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe"), Path.Combine(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(la, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(pf86, "Microsoft", "Edge", "Application", "msedge.exe"), Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+        })
+            if (File.Exists(p)) return p;
+        return null;
+    }
+
+    // Обычный установленный Chrome/Edge, запущенный как у пользователя (без флагов автоматизации), + управление по порту отладки.
+    // Для сайтов, которые блокируют браузер, запущенный из Playwright.
+    public static async Task<(IBrowserContext Ctx, IPage Page, Func<Task> Close)> LaunchCdp(IPlaywright pw, string profile, bool show, Action<string> log)
+    {
+        var exe = FindChrome() ?? throw new ParseException("Не найден установленный Google Chrome или Edge.");
+        string dir = Path.Combine(DataDir, profile);
+        Directory.CreateDirectory(dir);
+        int port;
+        {
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            port = ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+            l.Stop();
+        }
+        var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
+        foreach (var a in new[] { $"--remote-debugging-port={port}", $"--user-data-dir={dir}", "--no-first-run", "--no-default-browser-check", "--lang=ru-RU", "--window-size=1366,900" })
+            psi.ArgumentList.Add(a);
+        if (!show) psi.ArgumentList.Add("--window-position=-32000,-32000");
+        psi.ArgumentList.Add("about:blank");
+        var proc = System.Diagnostics.Process.Start(psi) ?? throw new ParseException("Не удалось запустить Chrome.");
+        log("Запущен обычный Chrome (" + Path.GetFileName(exe) + ")");
+        using var http = new HttpClient();
+        IBrowser? browser = null;
+        for (int i = 0; i < 40 && browser == null; i++)
+        {
+            await Task.Delay(500);
+            try
+            {
+                await http.GetStringAsync($"http://127.0.0.1:{port}/json/version");
+                browser = await pw.Chromium.ConnectOverCDPAsync($"http://127.0.0.1:{port}");
+            }
+            catch { }
+        }
+        if (browser == null)
+        {
+            try { proc.Kill(true); } catch { }
+            throw new ParseException("Chrome не открыл порт отладки.");
+        }
+        var ctx = browser.Contexts.Count > 0 ? browser.Contexts[0] : await browser.NewContextAsync();
+        var page = ctx.Pages.Count > 0 ? ctx.Pages[0] : await ctx.NewPageAsync();
+        return (ctx, page, async () =>
+        {
+            try { await browser.CloseAsync(); } catch { }
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+        });
     }
 
     public static async Task SaveDebug(IPage page, string tag, Action<string> log)
@@ -278,8 +347,12 @@ static class KbParser
         finally { await ctx.CloseAsync(); }
     }
 
-    // categories: Id категорий к сбору или null = все. Остановка (ct) — мягкая: собранное возвращается.
-    public static async Task<List<ParsedRow>> Scrape(bool show, List<string>? wanted, Action<string> log,
+    sealed class KbState { public bool CityChecked; }
+    sealed class Counters { public int Done; public int Allowed; }
+
+    // wanted: Id категорий к сбору или null = все известные. threads: число параллельных вкладок (1–4).
+    // Остановка (ct) — мягкая: собранное возвращается.
+    public static async Task<List<ParsedRow>> Scrape(bool show, List<string>? wanted, int threads, Action<string> log,
                                                       Action<int, int> progress, CancellationToken ct)
     {
         var products = new Dictionary<string, ParsedRow>();
@@ -299,64 +372,104 @@ static class KbParser
             if (cats.Count == 0) cats = Categories.ToList();
             log($"Категорий к сбору: {cats.Count}");
 
-            bool cityChecked = false;
-            for (int ci = 0; ci < cats.Count && !ct.IsCancellationRequested; ci++)
+            threads = Math.Min(Math.Clamp(threads, 1, 4), cats.Count);
+            if (threads > 1) log($"Потоков: {threads}");
+            var queue = new ConcurrentQueue<(ParseCat Cat, int Idx)>(cats.Select((c, i) => (Cat: c, Idx: i + 1)));
+            var retried = new ConcurrentDictionary<string, bool>();
+            var cnt = new Counters { Allowed = threads };
+            object gate = new();
+            progress(0, cats.Count);
+
+            async Task Worker(int wid)
             {
-                var (slug, title) = cats[ci];
-                log($"[{ci + 1}/{cats.Count}] {title}");
-                progress(ci, cats.Count);
-                var seenInCat = new HashSet<string>();
-                int pagesEst = 1;
-                for (int pnum = 1; pnum <= MaxPages && !ct.IsCancellationRequested; pnum++)
+                var wp = wid == 0 ? page : await ctx.NewPageAsync();
+                var ws = new KbState();
+                try
                 {
-                    string url = $"{Base}/catalog/{slug}/" + (pnum > 1 ? $"?PAGEN_1={pnum}" : "");
-                    if (!await OpenPage(page, url, log)) break;
-                    var items = (await page.EvaluateAsync<JsonElement>(JsItems)).EnumerateArray().ToList();
-                    if (items.Count == 0 && pnum == 1) { log("   нет товаров в этом городе"); break; }
-                    var fresh = items.Where(it => !seenInCat.Contains(PJson.Str(it, "id"))).ToList();
-                    if (fresh.Count == 0) break;            // сайт вернул уже виденную страницу -> конец категории
-                    pagesEst = Math.Max(pagesEst, Math.Max(pnum, await page.EvaluateAsync<int>(JsLastPage)));
-                    var (city, prices) = await WaitPrices(page, fresh.Select(it => PJson.Str(it, "id")).ToList(), ct);
-
-                    if (!cityChecked)
+                    while (!ct.IsCancellationRequested && wid < Volatile.Read(ref cnt.Allowed) && queue.TryDequeue(out var job))
                     {
-                        if (city != CityName) throw new ParseException($"Сайт показывает город «{city}», а не «{CityName}».");
-                        cityChecked = true;
-                        log($"   город подтверждён: {city}");
-                    }
-
-                    foreach (var it in fresh)
-                    {
-                        string id = PJson.Str(it, "id");
-                        seenInCat.Add(id);
-                        if (products.TryGetValue(id, out var row))
+                        bool ok = await ScrapeCategory(wp, job.Cat, job.Idx, cats.Count, threads > 1 ? wid + 1 : 0, ws, products, gate, log, ct);
+                        if (ok) { progress(Interlocked.Increment(ref cnt.Done), cats.Count); continue; }
+                        if (Volatile.Read(ref cnt.Allowed) > 1)
                         {
-                            if (!row.Categories.Contains(title)) row.Categories.Add(title);
-                            continue;
+                            int n = Interlocked.Decrement(ref cnt.Allowed);
+                            log($"   Сайт отвечает с ошибками — снижаю число потоков до {n}.");
                         }
-                        prices.TryGetValue(id, out var p);
-                        string itemUrl = PJson.Str(it, "url");
-                        var path = Uri.TryCreate(itemUrl, UriKind.Absolute, out var u)
-                            ? u.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries) : Array.Empty<string>();
-                        var (country, volume, abv) = ParseSubtitle(PJson.Str(it, "sub"));
-                        var price = PJson.NumOf(p, "price");
-                        products[id] = new ParsedRow
-                        {
-                            Id = id, XmlId = PJson.Str(p, "xml_id"), Categories = { title },
-                            SubCat = path.Length > 3 ? path[2] : "", Name = PJson.Str(it, "name"),
-                            Country = country, Volume = volume, Abv = abv, Price = price,
-                            From = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("isPrefixPrice", out var ip) && ip.ValueKind == JsonValueKind.True,
-                            Hidden = price == null, Amount = PJson.Str(p, "amount"), Url = itemUrl,
-                        };
+                        if (retried.TryAdd(job.Cat.Id, true)) queue.Enqueue(job);
+                        else progress(Interlocked.Increment(ref cnt.Done), cats.Count);
                     }
-                    log($"   стр. {pnum}/{pagesEst}: +{fresh.Count} (всего товаров: {products.Count})");
-                    try { await Task.Delay(Random.Shared.Next(1500, 3000), ct); } catch (OperationCanceledException) { }
                 }
+                finally { if (wid != 0) { try { await wp.CloseAsync(); } catch { } } }
             }
+
+            await Task.WhenAll(Enumerable.Range(0, threads).Select(Worker));
+            if (!queue.IsEmpty && !ct.IsCancellationRequested) await Worker(0);   // повторы, оставшиеся после снижения числа потоков
             progress(cats.Count, cats.Count);
         }
         finally { await ctx.CloseAsync(); }
         return products.Values.ToList();
+    }
+
+    // Одна категория: все страницы. false — первая страница не открылась (категория не собрана).
+    static async Task<bool> ScrapeCategory(IPage page, ParseCat cat, int idx, int total, int wid, KbState ws,
+                                           Dictionary<string, ParsedRow> products, object gate, Action<string> log, CancellationToken ct)
+    {
+        var (slug, title) = cat;
+        string tag = wid > 0 ? $"#{wid} " : "";
+        log($"{tag}[{idx}/{total}] {title}");
+        var seenInCat = new HashSet<string>();
+        int pagesEst = 1;
+        for (int pnum = 1; pnum <= MaxPages && !ct.IsCancellationRequested; pnum++)
+        {
+            string url = $"{Base}/catalog/{slug}/" + (pnum > 1 ? $"?PAGEN_1={pnum}" : "");
+            if (!await OpenPage(page, url, log)) return pnum > 1;
+            var items = (await page.EvaluateAsync<JsonElement>(JsItems)).EnumerateArray().ToList();
+            if (items.Count == 0 && pnum == 1) { log($"{tag}   нет товаров в этом городе"); break; }
+            var fresh = items.Where(it => !seenInCat.Contains(PJson.Str(it, "id"))).ToList();
+            if (fresh.Count == 0) break;            // сайт вернул уже виденную страницу -> конец категории
+            pagesEst = Math.Max(pagesEst, Math.Max(pnum, await page.EvaluateAsync<int>(JsLastPage)));
+            var (city, prices) = await WaitPrices(page, fresh.Select(it => PJson.Str(it, "id")).ToList(), ct);
+
+            if (!ws.CityChecked)
+            {
+                if (city != CityName) throw new ParseException($"Сайт показывает город «{city}», а не «{CityName}».");
+                ws.CityChecked = true;
+                log($"{tag}   город подтверждён: {city}");
+            }
+
+            int totalNow;
+            lock (gate)
+            {
+                foreach (var it in fresh)
+                {
+                    string id = PJson.Str(it, "id");
+                    seenInCat.Add(id);
+                    if (products.TryGetValue(id, out var row))
+                    {
+                        if (!row.Categories.Contains(title)) row.Categories.Add(title);
+                        continue;
+                    }
+                    prices.TryGetValue(id, out var p);
+                    string itemUrl = PJson.Str(it, "url");
+                    var path = Uri.TryCreate(itemUrl, UriKind.Absolute, out var u)
+                        ? u.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries) : Array.Empty<string>();
+                    var (country, volume, abv) = ParseSubtitle(PJson.Str(it, "sub"));
+                    var price = PJson.NumOf(p, "price");
+                    products[id] = new ParsedRow
+                    {
+                        Id = id, XmlId = PJson.Str(p, "xml_id"), Categories = { title },
+                        SubCat = path.Length > 3 ? path[2] : "", Name = PJson.Str(it, "name"),
+                        Country = country, Volume = volume, Abv = abv, Price = price,
+                        From = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("isPrefixPrice", out var ip) && ip.ValueKind == JsonValueKind.True,
+                        Hidden = price == null, Amount = PJson.Str(p, "amount"), Url = itemUrl,
+                    };
+                }
+                totalNow = products.Count;
+            }
+            log($"{tag}   стр. {pnum}/{pagesEst}: +{fresh.Count} (всего товаров: {totalNow})");
+            try { await Task.Delay(Random.Shared.Next(1500, 3000), ct); } catch (OperationCanceledException) { }
+        }
+        return true;
     }
 
     public static byte[] Excel(List<ParsedRow> rows)
@@ -537,13 +650,25 @@ static class BristolParser
         }
         """;
 
+    // Заходим с главной, как обычный посетитель.
+    static async Task WarmUp(IPage page, Action<string> log)
+    {
+        try
+        {
+            await page.GotoAsync(Base + "/", new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 45000 });
+            await Task.Delay(Random.Shared.Next(2000, 3500));
+        }
+        catch (PlaywrightException) { log("   главная страница не открылась"); }
+    }
+
     static async Task<bool> OpenCategory(IPage page, string cid, Action<string> log)
     {
         for (int n = 0; n < 3; n++)
         {
             try
             {
-                await page.GotoAsync($"{Base}/category/{cid}", new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 60000 });
+                var resp = await page.GotoAsync($"{Base}/category/{cid}", new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 60000, Referer = Base + "/" });
+                if (resp != null && resp.Status == 403) log("   сайт ответил 403 — доступ запрещён");
                 await page.WaitForFunctionAsync("() => window.$nuxt && window.$nuxt.$store", null, new PageWaitForFunctionOptions { Timeout = 40000 });
                 return true;
             }
@@ -587,19 +712,33 @@ static class BristolParser
         using var pw = await Playwright.CreateAsync();
         IBrowserContext? ctx = null;
         IPage? page = null;
+        Func<Task> closer = () => Task.CompletedTask;
         string mode = "";
-        foreach (var m in show ? new[] { "show" } : new[] { "headless", "hidden" })
+        // Способы по порядку: обычный Chrome без флагов автоматизации → Chrome от Playwright без признаков автоматизации.
+        var attempts = show ? new[] { "cdp-show", "show" } : new[] { "cdp-hidden", "headless", "hidden" };
+        foreach (var m in attempts)
         {
-            (ctx, page) = await BrowserHost.Launch(pw, "br_profile", m, log);
-            mode = m;
-            log($"Открываю сайт (режим: {m})…");
+            try
+            {
+                if (m.StartsWith("cdp")) (ctx, page, closer) = await BrowserHost.LaunchCdp(pw, "br_profile_cdp", m == "cdp-show", log);
+                else
+                {
+                    (ctx, page) = await BrowserHost.Launch(pw, "br_profile", m, log, stealth: true);
+                    var c0 = ctx;
+                    closer = () => c0.CloseAsync();
+                }
+            }
+            catch (ParseException ex) { log(ex.Message); continue; }
+            mode = m is "cdp-show" or "show" ? "show" : "hidden";
+            log($"Открываю сайт (способ: {m})…");
+            await WarmUp(page, log);
             if (await OpenCategory(page, cats[0].Id, log)) break;
-            await ctx.CloseAsync();
+            await closer();
             ctx = null;
-            if (m == "headless") log("Без окна сайт не открылся — пробую со скрытым окном.");
+            log("Не открылось — пробую следующий способ.");
         }
         if (ctx == null || page == null)
-            throw new ParseException("Сайт не открылся (возможна блокировка). Включите «Показывать окно браузера»; если и так не пускает — используйте кнопку для браузера. Отладочные файлы — в " + BrowserHost.DataDir);
+            throw new ParseException("Сайт не пускает автоматический браузер (403). Включите «Показывать окно браузера»; если и так не пускает — используйте кнопку для браузера. Отладочные файлы — в " + BrowserHost.DataDir);
         try
         {
             await EnsureCity(page, mode, log, ct);
@@ -635,7 +774,7 @@ static class BristolParser
             }
             progress(cats.Count, cats.Count);
         }
-        finally { await ctx.CloseAsync(); }
+        finally { await closer(); }
         return products.Values.ToList();
     }
 
@@ -723,7 +862,7 @@ static class ParserRunner
             string bnote = ct.IsCancellationRequested ? " (остановлено — сохранено собранное)" : "";
             return (BristolParser.Excel(br), $"Бристоль (авто): {br.Count} товаров за {sw.Elapsed.TotalMinutes:0.0} мин{bnote}.");
         }
-        var kb = await KbParser.Scrape(o.Show, o.Categories, log, progress, ct);
+        var kb = await KbParser.Scrape(o.Show, o.Categories, o.Threads, log, progress, ct);
         string note = ct.IsCancellationRequested ? " (остановлено — сохранено собранное)" : "";
         return (KbParser.Excel(kb), $"Красное&Белое: {kb.Count} товаров за {sw.Elapsed.TotalMinutes:0.0} мин{note}.");
     }
