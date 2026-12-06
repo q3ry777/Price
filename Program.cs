@@ -433,7 +433,9 @@ partial class MainForm : Form
         tabs.Location = new Point(0, 0);
         Controls.Add(tabs);
         // размер вкладок — по содержимому первой (вторая подгоняется под ту же ширину)
-        Load += (_, _) =>
+        p1.AutoScroll = p2.AutoScroll = p3.AutoScroll = true;
+        // размер окна — по самому высокому и широкому содержимому вкладок (но не больше экрана); пересчитывается при смене режимов
+        fitWindow = () =>
         {
             var a = root.GetPreferredSize(Size.Empty);
             chkRoot.MinimumSize = new Size(a.Width, 0);
@@ -441,8 +443,12 @@ partial class MainForm : Form
             parserRoot.MinimumSize = new Size(a.Width, 0);
             var c = parserRoot.GetPreferredSize(Size.Empty);
             int dw = tabs.Width - tabs.DisplayRectangle.Width, dh = tabs.Height - tabs.DisplayRectangle.Height;
-            tabs.Size = new Size(Math.Max(a.Width, b.Width) + S(14) + dw, Math.Max(a.Height, Math.Max(b.Height, c.Height)) + S(14) + dh);
+            var wa = Screen.FromControl(this).WorkingArea;
+            int w = Math.Max(a.Width, Math.Max(b.Width, c.Width)) + S(14) + dw;
+            int h = Math.Max(a.Height, Math.Max(b.Height, c.Height)) + S(14) + dh;
+            tabs.Size = new Size(Math.Min(w, wa.Width - S(30)), Math.Min(h, wa.Height - S(90)));
         };
+        Load += (_, _) => fitWindow();
         btnStart.Tag = btnCheck.Tag = btnPStart.Tag = "primary";
         Theme.Apply(this);
         ResumeLayout(true);

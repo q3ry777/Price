@@ -106,6 +106,22 @@ static class BrowserHost
         return (ctx, page);
     }
 
+    // Если браузер в прошлый раз закрыли аварийно, сбрасываем отметку — чтобы не было окна «Восстановить страницы».
+    static void FixProfileExit(string dir)
+    {
+        foreach (var f in new[] { Path.Combine(dir, "Default", "Preferences"), Path.Combine(dir, "Local State") })
+        {
+            try
+            {
+                if (!File.Exists(f)) continue;
+                var t = File.ReadAllText(f);
+                var n = t.Replace("\"exit_type\":\"Crashed\"", "\"exit_type\":\"Normal\"").Replace("\"exited_cleanly\":false", "\"exited_cleanly\":true");
+                if (n != t) File.WriteAllText(f, n);
+            }
+            catch { }
+        }
+    }
+
     static string? FindChrome()
     {
         var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -128,6 +144,7 @@ static class BrowserHost
         var exe = FindChrome() ?? throw new ParseException("Не найден установленный Google Chrome или Edge.");
         string dir = Path.Combine(DataDir, profile);
         Directory.CreateDirectory(dir);
+        FixProfileExit(dir);
         int port;
         {
             var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -138,6 +155,7 @@ static class BrowserHost
         var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
         foreach (var a in new[] { $"--remote-debugging-port={port}", $"--user-data-dir={dir}", "--no-first-run", "--no-default-browser-check", "--lang=ru-RU", "--window-size=1366,900" })
             psi.ArgumentList.Add(a);
+        foreach (var a in new[] { "--disable-session-crashed-bubble", "--hide-crash-restore-bubble" }) psi.ArgumentList.Add(a);
         if (!show) psi.ArgumentList.Add("--window-position=-32000,-32000");
         psi.ArgumentList.Add("about:blank");
         var proc = System.Diagnostics.Process.Start(psi) ?? throw new ParseException("Не удалось запустить Chrome.");
@@ -163,8 +181,11 @@ static class BrowserHost
         var page = ctx.Pages.Count > 0 ? ctx.Pages[0] : await ctx.NewPageAsync();
         return (ctx, page, async () =>
         {
-            try { await browser.CloseAsync(); } catch { }
+            // штатное закрытие браузера (иначе при следующем запуске Edge/Chrome предлагает «Восстановить страницы»)
+            try { var cdp = await browser.NewBrowserCDPSessionAsync(); await cdp.SendAsync("Browser.close"); } catch { }
+            try { await Task.Run(() => proc.WaitForExit(8000)); } catch { }
             try { if (!proc.HasExited) proc.Kill(true); } catch { }
+            FixProfileExit(dir);
         });
     }
 
@@ -702,14 +723,8 @@ static class BristolParser
         throw new ParseException("Город не выбран за 5 минут.");
     }
 
-    public static async Task<List<ParsedRow>> Scrape(bool show, List<string>? wanted, Action<string> log,
-                                                      Action<int, int> progress, CancellationToken ct)
+    static async Task<(IPage Page, Func<Task> Close, string Mode)> OpenSite(IPlaywright pw, bool show, string firstCat, Action<string> log)
     {
-        var known = Categories.ToDictionary(c => c.Id, c => c.Title);
-        var cats = wanted == null ? Categories.ToList() : wanted.Select(id => new ParseCat(id, known.GetValueOrDefault(id, id))).ToList();
-        if (cats.Count == 0) throw new ParseException("Не выбраны категории.");
-        var products = new Dictionary<string, ParsedRow>();
-        using var pw = await Playwright.CreateAsync();
         IBrowserContext? ctx = null;
         IPage? page = null;
         Func<Task> closer = () => Task.CompletedTask;
@@ -732,13 +747,66 @@ static class BristolParser
             mode = m is "cdp-show" or "show" ? "show" : "hidden";
             log($"Открываю сайт (способ: {m})…");
             await WarmUp(page, log);
-            if (await OpenCategory(page, cats[0].Id, log)) break;
+            if (await OpenCategory(page, firstCat, log)) break;
             await closer();
             ctx = null;
             log("Не открылось — пробую следующий способ.");
         }
         if (ctx == null || page == null)
             throw new ParseException("Сайт не пускает автоматический браузер (403). Включите «Показывать окно браузера»; если и так не пускает — используйте кнопку для браузера. Отладочные файлы — в " + BrowserHost.DataDir);
+        return (page, closer, mode);
+    }
+
+    const string JsOpenMenu = """
+        () => {
+          const b = [...document.querySelectorAll('button, a, div, span')].find(
+            e => /^\s*Каталог\s*$/i.test(e.textContent || '') && e.offsetParent !== null);
+          if (b) b.click();
+          return !!b;
+        }
+        """;
+
+    const string JsLinks = """
+        () => {
+          const m = new Map();
+          for (const a of document.querySelectorAll('a[href*="/category/"]')) {
+            const id = (a.getAttribute('href').match(/\/category\/(\d+)/) || [])[1];
+            const t = (a.textContent || '').replace(/\s+/g, ' ').trim();
+            if (id && t && !m.has(id)) m.set(id, t);
+          }
+          return [...m.entries()];
+        }
+        """;
+
+    // Список категорий с сайта (из меню каталога) — чтобы увидеть новые. Берётся со страницы как есть, без гарантий полноты.
+    public static async Task<List<ParseCat>> FetchCategories(bool show, Action<string> log)
+    {
+        using var pw = await Playwright.CreateAsync();
+        var (page, closer, _) = await OpenSite(pw, show, Categories[0].Id, log);
+        try
+        {
+            await WarmUp(page, log);
+            try { await page.EvaluateAsync<bool>(JsOpenMenu); } catch (PlaywrightException) { }
+            await Task.Delay(1500);
+            var arr = await page.EvaluateAsync<JsonElement>(JsLinks);
+            var list = new List<ParseCat>();
+            foreach (var e in arr.EnumerateArray())
+                list.Add(new ParseCat(e[0].GetString() ?? "", e[1].GetString() ?? ""));
+            log($"На сайте найдено категорий: {list.Count}");
+            return list;
+        }
+        finally { await closer(); }
+    }
+
+    public static async Task<List<ParsedRow>> Scrape(bool show, List<string>? wanted, Action<string> log,
+                                                      Action<int, int> progress, CancellationToken ct)
+    {
+        var known = Categories.ToDictionary(c => c.Id, c => c.Title);
+        var cats = wanted == null ? Categories.ToList() : wanted.Select(id => new ParseCat(id, known.GetValueOrDefault(id, id))).ToList();
+        if (cats.Count == 0) throw new ParseException("Не выбраны категории.");
+        var products = new Dictionary<string, ParsedRow>();
+        using var pw = await Playwright.CreateAsync();
+        var (page, closer, mode) = await OpenSite(pw, show, cats[0].Id, log);
         try
         {
             await EnsureCity(page, mode, log, ct);
@@ -855,6 +923,11 @@ static class ParserRunner
         {
             var cats = await KbParser.FetchCategories(o.Show, log);
             return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(cats), $"Групп на сайте: {cats.Count}");
+        }
+        if (o.Network == "bristol-cats")
+        {
+            var cats = await BristolParser.FetchCategories(o.Show, log);
+            return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(cats), $"Категорий на сайте: {cats.Count}");
         }
         if (o.Network == "bristol-auto")
         {

@@ -10,7 +10,9 @@ partial class MainForm
     readonly ChipList chipsP = new();
     readonly Panel chipHost = new() { AutoScroll = true, BackColor = Color.White };
     readonly ComboBox cbPThreads = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    FlowLayoutPanel? rowPThreads;
+    FlowLayoutPanel? rowPThreads, rowPFiles, rowPBtns;
+    Label? noteBr;
+    Action? fitWindow;
     readonly Button btnPAll = new() { Text = "Выбрать все" };
     readonly Button btnPNone = new() { Text = "Снять все" };
     readonly Button btnPRefresh = new() { Text = "Обновить категории" };
@@ -68,14 +70,14 @@ partial class MainForm
         btnPStart.Height = S(40); btnPStart.Width = S(150); btnPStart.Margin = new Padding(S(3), S(2), S(3), S(6));
         btnPStop.Height = S(40); btnPStop.Width = S(100); btnPStop.Margin = new Padding(S(3), S(2), S(3), S(6));
 
-        chipHost.Size = new Size(S(500), S(230)); chipHost.Margin = new Padding(S(3));
+        chipHost.Size = new Size(S(500), S(210)); chipHost.Margin = new Padding(S(3));
         chipsP.Location = Point.Empty; chipsP.Width = S(500) - SystemInformation.VerticalScrollBarWidth;
         chipHost.Controls.Add(chipsP);
 
         pbP.Size = new Size(S(460), S(16)); pbP.Margin = new Padding(S(3));
         lblP.AutoSize = true; lblP.MaximumSize = new Size(S(460), 0); lblP.Margin = new Padding(S(3));
         lblPFiles.MaximumSize = new Size(S(440), 0); lblPFiles.Margin = new Padding(S(3));
-        logHost.Size = new Size(S(460), S(170)); logHost.Margin = new Padding(S(3)); logHost.Padding = new Padding(S(10));
+        logHost.Size = new Size(S(460), S(140)); logHost.Margin = new Padding(S(3)); logHost.Padding = new Padding(S(10));
         tbPLog.Dock = DockStyle.Fill; tbPLog.BorderStyle = BorderStyle.None;
         tbPLog.BackColor = logHost.BackColor; tbPLog.ForeColor = ColorTranslator.FromHtml("#C9D3DD");
         tbPLog.Font = new Font("Consolas", 9f);
@@ -91,16 +93,19 @@ partial class MainForm
         var br = Grid(1);
         chkPAuto.MaximumSize = new Size(S(440), 0); chkPAuto.Margin = new Padding(S(3), S(3), S(3), S(8));
         br.Controls.Add(chkPAuto, 0, 0);
-        br.Controls.Add(Row(tbPDir, btnPDir), 0, 1);
-        br.Controls.Add(Row(btnPBookmark, btnPScan), 0, 2);
+        rowPFiles = Row(tbPDir, btnPDir);
+        rowPBtns = Row(btnPBookmark, btnPScan);
+        br.Controls.Add(rowPFiles, 0, 1);
+        br.Controls.Add(rowPBtns, 0, 2);
         br.Controls.Add(lblPFiles, 0, 3);
-        br.Controls.Add(new Label
+        noteBr = new Label
         {
             AutoSize = true, MaximumSize = new Size(S(440), 0), ForeColor = Color.DimGray, Margin = new Padding(S(3)),
             Text = "Сайт Бристоля блокирует автосбор. Один раз добавьте «Кнопку для браузера» на панель закладок (Firefox), " +
                    "затем на bristol.ru выберите Петропавловск-Камчатский, откройте категорию и нажмите закладку — " +
                    "файл bristol_*.json сохранится в «Загрузки». Повторите для нужных категорий и нажмите «Старт».",
-        }, 0, 4);
+        };
+        br.Controls.Add(noteBr, 0, 4);
         gbBristol = Box("Бристоль — файлы, сохранённые кнопкой", br);
 
         var run = Grid(1);
@@ -162,16 +167,18 @@ partial class MainForm
     string OutDir() => string.IsNullOrWhiteSpace(tbPOut.Text) ? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) : tbPOut.Text.Trim();
     bool ParserIsBristol => cbPNet.SelectedIndex == 1;
 
-    List<ParseCat> SavedNewKbCats()
+    List<ParseCat> SavedNewCats(string key)
     {
-        try { return JsonSerializer.Deserialize<List<ParseCat>>(saved.GetValueOrDefault("pCatsKb", "[]"), Net.Json) ?? new(); }
+        try { return JsonSerializer.Deserialize<List<ParseCat>>(saved.GetValueOrDefault(key, "[]"), Net.Json) ?? new(); }
         catch { return new(); }
     }
 
     // Читает актуальный список групп с сайта; новые (которых нет во встроенном списке) добавляются в окно и отмечаются.
     async Task RefreshKbCats()
     {
-        if (ParserIsBristol) return;
+        bool br = ParserIsBristol;
+        if (br && !chkPAuto.Checked) return;
+        string net = br ? "bristol-cats" : "kb-cats", key = br ? "pCatsBr" : "pCatsKb";
         bool remote = cbRole.SelectedIndex == 2;
         if (!remote && !ParserRunner.Gate.Wait(0)) { MessageBox.Show("Сбор уже идёт. Дождитесь окончания."); return; }
         SetParserBusy(true);
@@ -182,15 +189,16 @@ partial class MainForm
             List<ParseCat> site;
             if (remote)
             {
-                var (bytes, _) = await RunParserRemote(new ParseOptions("kb-cats", null, chkPShow.Checked), false);
+                var (bytes, _) = await RunParserRemote(new ParseOptions(net, null, chkPShow.Checked), false);
                 site = JsonSerializer.Deserialize<List<ParseCat>>(bytes, Net.Json) ?? new();
             }
-            else site = await Task.Run(() => KbParser.FetchCategories(chkPShow.Checked, PLog));
-            var known = KbParser.Categories.Select(c => c.Id).ToHashSet();
+            else site = br ? await Task.Run(() => BristolParser.FetchCategories(chkPShow.Checked, PLog))
+                           : await Task.Run(() => KbParser.FetchCategories(chkPShow.Checked, PLog));
+            var known = (br ? BristolParser.Categories : KbParser.Categories).Select(c => c.Id).ToHashSet();
             var extra = site.Where(c => !known.Contains(c.Id)).GroupBy(c => c.Id).Select(g => g.First()).ToList();
             var onSite = site.Select(c => c.Id).ToHashSet();
-            var gone = KbParser.Categories.Where(c => !onSite.Contains(c.Id)).ToList();
-            saved["pCatsKb"] = JsonSerializer.Serialize(extra);
+            var gone = br ? new List<ParseCat>() : KbParser.Categories.Where(c => !onSite.Contains(c.Id)).ToList();
+            saved[key] = JsonSerializer.Serialize(extra);
             SaveSettings();
             FillParserCats();
             lblP.Text = (extra.Count == 0 ? "Новых групп нет — список совпадает с сайтом." : $"Новые группы на сайте: {string.Join(", ", extra.Select(c => c.Title))} — добавлены в список и отмечены.") +
@@ -215,15 +223,20 @@ partial class MainForm
         bool br = ParserIsBristol;
         if (gbBristol != null) gbBristol.Visible = br;
         chkPShow.Visible = !br || chkPAuto.Checked;
-        foreach (Control c in new Control[] { tbPDir, btnPDir, btnPScan, btnPBookmark }) c.Enabled = !chkPAuto.Checked;
+        bool auto = br && chkPAuto.Checked;
+        if (rowPFiles != null) rowPFiles.Visible = !auto;
+        if (rowPBtns != null) rowPBtns.Visible = !auto;
+        if (noteBr != null) noteBr.Visible = !auto;
+        btnPRefresh.Visible = !br || auto;
         btnPRefresh.Visible = !br;
         if (rowPThreads != null) rowPThreads.Visible = !br;
         chipsP.Items.Clear();
         foreach (var c in br ? BristolParser.Categories : KbParser.Categories) chipsP.Items.Add(new ChipItem(c.Id, c.Title));
         if (!br)
-            foreach (var c in SavedNewKbCats()) chipsP.Items.Add(new ChipItem(c.Id, c.Title) { IsNew = true });
+            foreach (var c in SavedNewCats("pCatsKb")) chipsP.Items.Add(new ChipItem(c.Id, c.Title) { IsNew = true });
         chipsP.Rebuild();
         if (br) ScanBristol();
+        fitWindow?.Invoke();
     }
 
     // Какие категории Бристоля уже сохранены кнопкой: у найденных — число товаров, отмечены только они.
@@ -236,8 +249,10 @@ partial class MainForm
         if (auto)
         {
             foreach (var it in chipsP.Items) { it.Suffix = ""; it.Checked = true; }
+            var known = BristolParser.Categories.Select(c => c.Id).ToHashSet();
+            foreach (var nc in SavedNewCats("pCatsBr")) if (!known.Contains(nc.Id)) chipsP.Items.Add(new ChipItem(nc.Id, nc.Title) { IsNew = true });
             chipsP.Rebuild();
-            lblPFiles.Text = "Автосбор: запускается ваш обычный Chrome (Edge) под управлением программы. При первом запуске включите «Показывать окно браузера» и выберите в нём город Петропавловск-Камчатский (запомнится). Если сайт не пускает — снимите галку и используйте кнопку.";
+            lblPFiles.Text = "Запускается ваш обычный Chrome (Edge). При первом запуске включите «Показывать окно браузера» и выберите в нём город Петропавловск-Камчатский — выбор запомнится.";
             return;
         }
         var found = BristolParser.LoadFiles(BristolDir());
